@@ -77,8 +77,8 @@
   <script type="importmap">
   {
     "imports": {
-      "three": "./vendor/three/build/three.module.js",
-      "three/addons/": "./vendor/three/examples/jsm/"
+      "three": "../../shared/three_blueprint/vendor/three/build/three.module.js",
+      "three/addons/": "../../shared/three_blueprint/vendor/three/examples/jsm/"
     }
   }
   </script>
@@ -112,8 +112,8 @@
       loadBlueprintAsset,
       mulberry32,
       smoothstep,
-    } from './blueprint_3d_core.js';
-    import { EP07_HUD_STRINGS, Ep07HudOverlay2D, getEp07HudStaticTexts } from './ep07_hud_2d.js';
+    } from '../../shared/three_blueprint/blueprint_3d_core.js';
+    import { EP07_HUD_STRINGS, Ep07HudOverlay2D, getEp07HudStaticTexts } from '../scene_3d/ep07_hud_2d.js';
 
     const params = new URLSearchParams(window.location.search);
     const MODE = params.get('mode') || 'interactive'; // capture | cover_still | human_qc | interactive
