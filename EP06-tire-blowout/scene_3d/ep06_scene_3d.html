@@ -1,0 +1,1246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EP06 高速120km/h突发爆胎 3D战术蓝图</title>
+  <style>
+    @font-face {
+      font-family: "NotoSansSCBoldLocal";
+      src: url("/fonts/noto_bold.otf") format("opentype"), local("Noto Sans SC Bold"), local("Microsoft YaHei Bold");
+      font-weight: 700;
+      font-style: normal;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "BahnschriftLocal";
+      src: url("/fonts/bahnschrift.ttf") format("truetype"), local("Bahnschrift"), local("Segoe UI Bold");
+      font-weight: 700;
+      font-style: normal;
+      font-display: block;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #070C16;
+      font-family: "NotoSansSCBoldLocal", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      color: #f8fafc;
+    }
+    #canvas-host { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+    #hud-2d { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 10; }
+    body.capture-mode #ui-controls { display: none !important; }
+    #ui-controls {
+      position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px 16px; background: rgba(7, 12, 22, 0.88);
+      border: 1.5px solid rgba(34, 211, 238, 0.56); border-radius: 14px;
+      backdrop-filter: blur(8px); z-index: 25; font-size: 13px; max-width: 96vw;
+    }
+    #ui-controls button {
+      background: rgba(34, 211, 238, 0.14); color: #e0f2fe;
+      border: 1px solid rgba(34, 211, 238, 0.65); border-radius: 8px;
+      padding: 6px 11px; cursor: pointer; font-weight: 700; font-family: inherit;
+    }
+    #ui-controls button.active {
+      background: rgba(34, 211, 238, 0.38); border-color: #22d3ee; color: #ffffff;
+    }
+    #ui-controls input[type="range"] { width: 220px; accent-color: #22d3ee; }
+    #ui-controls .lbl {
+      min-width: 136px; color: #7dd3fc; font-variant-numeric: tabular-nums;
+      font-family: "BahnschriftLocal", "Bahnschrift", monospace;
+    }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../../shared/three_blueprint/vendor/three/build/three.module.js",
+      "three/addons/": "../../shared/three_blueprint/vendor/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="canvas-host"></div>
+  <canvas id="hud-2d" width="2560" height="1440"></canvas>
+  <div id="ui-controls">
+    <button class="grp-btn active" data-g="0">A组重刹</button>
+    <button class="grp-btn" data-g="1">B组猛打</button>
+    <button class="grp-btn" data-g="2">C组后轮</button>
+    <button class="grp-btn" data-g="3">D组保命</button>
+    <button id="btn-play">暂停</button>
+    <button id="btn-cam">跟随运镜</button>
+    <button id="btn-lang">中文 / EN</button>
+    <input id="slider-frame" type="range" min="0" max="720" value="0" />
+    <span class="lbl" id="lbl-time">T -2.00s</span>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import {
+      Blueprint3DCore,
+      PALETTE,
+      clamp,
+      createProceduralSedanBuilder,
+      getSharedSparkDotTexture,
+      lerp,
+      loadBlueprintAsset,
+      mulberry32,
+      smoothstep,
+    } from '../../shared/three_blueprint/blueprint_3d_core.js';
+    import { Ep06HudOverlay2D, getEp06HudStaticTexts } from './ep06_hud_2d.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const MODE = params.get('mode') || 'interactive'; // capture | cover | interactive
+    const CAPTURE_MODE = MODE === 'capture' || MODE === 'cover';
+    const INIT_LANG = params.get('lang') === 'en' ? 'en' : 'zh';
+    const BUNDLE_URL = params.get('bundle') || '/ep06_3d_bundle.json';
+    const MODELS_BASE = params.get('models') || '/assets/models';
+    const TARGET_W = Number(params.get('w')) || (CAPTURE_MODE ? 2560 : window.innerWidth);
+    const TARGET_H = Number(params.get('h')) || (CAPTURE_MODE ? 1440 : window.innerHeight);
+
+    if (CAPTURE_MODE) document.body.classList.add('capture-mode');
+    try { await document.fonts.ready; } catch (_) {}
+
+    // =========================================================================
+    // 1. 加载四组 60Hz 轨迹与中英精确时间轴数据包
+    // =========================================================================
+    const BUNDLE = window.__EMBEDDED_EP06_BUNDLE__ || await fetch(BUNDLE_URL).then(r => {
+      if (!r.ok) throw new Error(`加载数据包失败: ${BUNDLE_URL} (${r.status})`);
+      return r.json();
+    });
+    const META = BUNDLE.meta;
+    const GROUPS = BUNDLE.groups;
+    const TL = BUNDLE.timelines[INIT_LANG];
+    const TOTAL_FRAMES = MODE === 'capture' ? TL.total_frames : GROUPS[0].frames.length;
+
+    const WHEEL_OFFSETS = [
+      [+1.36, -0.84], // 0: FL 左前
+      [+1.36, +0.84], // 1: FR 右前
+      [-1.38, -0.84], // 2: RL 左后
+      [-1.38, +0.84], // 3: RR 右后
+    ];
+
+    function easeOut(x) { const t = clamp(x, 0, 1); return 1 - Math.pow(1 - t, 3); }
+
+    // 连续 tSim 线性插值采样指定组 (0=A, 1=B, 2=C, 3=D)
+    function sampleGroup(gIdx, tSim) {
+      const g = GROUPS[gIdx];
+      const arr = g.frames;
+      const n = arr.length;
+      const fPos = clamp(tSim * META.fps, 0, n - 1);
+      const i0 = Math.floor(fPos);
+      const i1 = Math.min(n - 1, i0 + 1);
+      const u = fPos - i0;
+      const a = arr[i0], b = arr[i1];
+      const tr = a.traffic.map((ta, k) => {
+        const tb = b.traffic[k];
+        return [lerp(ta[0], tb[0], u), lerp(ta[1], tb[1], u), lerp(ta[2], tb[2], u)];
+      });
+      return {
+        simIdx: i0,
+        ego: {
+          x: lerp(a.x, b.x, u),
+          y: lerp(a.y, b.y, u),
+          psi: lerp(a.psi, b.psi, u),
+          vx: lerp(a.vx, b.vx, u),
+          vy: lerp(a.vy, b.vy, u),
+          speed_kmh: lerp(a.speed_kmh, b.speed_kmh, u),
+          slip_angle_deg: lerp(a.slip_angle_deg, b.slip_angle_deg, u),
+          yaw_rate_dps: lerp(a.yaw_rate_dps, b.yaw_rate_dps, u),
+          yaw_moment_nm: lerp(a.yaw_moment_nm, b.yaw_moment_nm, u),
+          steer_wheel_deg: lerp(a.steer_wheel_deg, b.steer_wheel_deg, u),
+          brake_cmd: lerp(a.brake_cmd, b.brake_cmd, u),
+          throttle_cmd: lerp(a.throttle_cmd, b.throttle_cmd, u),
+          roll_index: lerp(a.roll_index, b.roll_index, u),
+          roll_deg: lerp(a.roll_deg, b.roll_deg, u),
+          wheel_fz: [0, 1, 2, 3].map(k => lerp(a.wheel_fz[k], b.wheel_fz[k], u)),
+          wheel_blown: [0, 1, 2, 3].map(k => lerp(a.wheel_blown[k], b.wheel_blown[k], u)),
+          status_code: a.status_code,
+        },
+        traffic: tr,
+      };
+    }
+
+    // =========================================================================
+    // 2. 初始化公共 3D 底座 Blueprint3DCore + 延长高架桥覆盖 D 组 (x <= 400m)
+    // =========================================================================
+    const core = new Blueprint3DCore(document.getElementById('canvas-host'), {
+      width: TARGET_W,
+      height: TARGET_H,
+      captureMode: CAPTURE_MODE,
+    });
+    const hud = new Ep06HudOverlay2D(document.getElementById('hud-2d'), { lang: INIT_LANG });
+    hud.resize(TARGET_W, TARGET_H);
+
+    // 1) 调用底座标准高架桥 (x = -20..260m)，并再无缝拼接延伸段 (x = 260..540m) 确保 D 组 x=273.8m 绝不断桥
+    core.buildHighwayEnvironment(META);
+    const bridgeExt = core.buildHighwayEnvironment(META);
+    bridgeExt.position.x = 280.0;
+    // 为延伸段的路灯杆同样修正防穿镜世界锚点，并扩大所有路灯杆的防穿镜/防遮雷达淡出参数！
+    const halfObs = Math.floor(core._fadeObstacles.length / 2);
+    for (let i = 0; i < core._fadeObstacles.length; i++) {
+      if (i >= halfObs) core._fadeObstacles[i].anchor.x += 280.0;
+      core._fadeObstacles[i].fadeStart = 18.0;
+      core._fadeObstacles[i].fadeEnd = 12.5;
+      core._fadeObstacles[i].rayClearRadius = 4.2;
+    }
+
+    // 2) 主角车 #120 + 最大池周边车流（调用统一资产加载器，自动回退流线溜背蓝图轿车）
+    const heroCar = await loadBlueprintAsset('sedan', createProceduralSedanBuilder, {
+      isHero: true,
+      modelsBaseUrl: MODELS_BASE,
+      targetLength: META.car_len || 4.65,
+    });
+    core.scene.add(heroCar.root);
+
+    const maxTraffic = Math.max(...GROUPS.map(g => g.n_traffic));
+    const trafficCars = [];
+    for (let k = 0; k < maxTraffic; k++) {
+      const tc = await loadBlueprintAsset('sedan', createProceduralSedanBuilder, {
+        isHero: false,
+        modelsBaseUrl: MODELS_BASE,
+        targetLength: META.car_len || 4.65,
+      });
+      tc.root.visible = false;
+      core.scene.add(tc.root);
+      trafficCars.push(tc);
+    }
+
+    // 3) 贴地猩红偏航力矩弯箭头（直接复用底座）
+    const yawArrow = core.createYawMomentArrow();
+
+    // 4) 支持 4 轮任意爆胎轮位（FL=0 / RL=2）的 2.8x 加密 3D 物理弹跳火花（按 4 组独立预烘焙 721 帧，零跨幕串扰！）
+    function createMultiGroupSparks() {
+      const maxSparks = 820;
+      const emitPerFrame = 46;
+      const dt = 1.0 / 60.0;
+      const groupSnaps = [];
+
+      for (let gIdx = 0; gIdx < 4; gIdx++) {
+        const g = GROUPS[gIdx];
+        const bwi = g.blown_wheel_idx; // 0=FL, 2=RL
+        const [wlx, wlz] = WHEEL_OFFSETS[bwi];
+        const tRoll = g.t_rollover;
+        const rand = mulberry32(70093 + gIdx * 1013);
+        const pool = [];
+        const snaps = [];
+
+        for (let fi = 0; fi < g.frames.length; fi++) {
+          const e = g.frames[fi];
+          const tSim = fi / 60.0;
+          const blown = e.wheel_blown[bwi] > 0.12 && e.speed_kmh > 8.0;
+          const rolling = tRoll > 0 && tSim >= tRoll && e.speed_kmh > 6.0;
+          const cp = Math.cos(e.psi), sp = Math.sin(e.psi);
+          const wx = e.x + wlx * cp - wlz * sp;
+          const wz = e.y + wlx * sp + wlz * cp;
+
+          // 精致 2.8x 加密弹跳火花：颗颗分明、金橙拉丝锐利绝不糊白
+          const spdScale = clamp(e.speed_kmh / 115.0, 0.22, 1.0);
+          const emitN = blown ? Math.round((rolling ? emitPerFrame * 1.10 : emitPerFrame) * (gIdx === 3 ? Math.max(0.35, spdScale * 0.72) : 1.0)) : 0;
+          const outZ = wlz - 0.12;
+          const wxOut = e.x + wlx * cp - outZ * sp;
+          const wzOut = e.y + wlx * sp + outZ * cp;
+          for (let k = 0; k < emitN; k++) {
+            const isRollScrape = rolling && k >= Math.round(emitN * 0.56);
+            const sx = isRollScrape ? e.x + (rand() - 0.5) * 2.9 : wxOut + (rand() - 0.5) * 0.14;
+            const sz = isRollScrape ? e.y + (rand() - 0.5) * 1.3 : wzOut + (rand() - 0.5) * 0.14;
+            const sy = isRollScrape ? 0.08 + rand() * 0.20 : 0.06 + rand() * 0.14;
+
+            const coneOffsetRad = THREE.MathUtils.degToRad((rand() * 2.0 - 1.0) * 26.0 + 10.0);
+            const coneAng = e.psi + Math.PI + coneOffsetRad;
+            const ejectSpd = (14.0 + rand() * 17.5) * Math.max(0.30, e.speed_kmh / 120.0);
+            const vx = Math.cos(coneAng) * ejectSpd + e.vx * 0.24;
+            const vz = Math.sin(coneAng) * ejectSpd + e.vy * 0.24;
+            const vy = 1.8 + rand() * 4.5;
+
+            pool.push({
+              x: sx, y: sy, z: sz,
+              px: sx, py: sy, pz: sz,
+              vx, vy, vz,
+              relVx: Math.cos(coneAng) * ejectSpd - e.vx * 0.48,
+              relVz: Math.sin(coneAng) * ejectSpd - e.vy * 0.48,
+              age: 0,
+              life: 0.19 + rand() * 0.29,
+              hot: rand(),
+            });
+          }
+
+          const alive = [];
+          for (const p of pool) {
+            p.px = p.x; p.py = p.y; p.pz = p.z;
+            p.vy -= 12.2 * dt;
+            p.vx *= 0.974;
+            p.vz *= 0.974;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.z += p.vz * dt;
+            if (p.y < 0.03) {
+              p.y = 0.03;
+              p.vy = Math.abs(p.vy) * (0.44 + rand() * 0.24);
+              p.vx *= 0.86;
+              p.vz *= 0.86;
+            }
+            p.age += dt;
+            if (p.age < p.life) alive.push(p);
+          }
+          pool.length = 0;
+          for (let i = Math.max(0, alive.length - maxSparks); i < alive.length; i++) pool.push(alive[i]);
+
+          const n = Math.min(pool.length, maxSparks);
+          const pos = new Float32Array(n * 6);
+          const col = new Float32Array(n * 6);
+          const ptPos = new Float32Array(n * 3);
+          const ptCol = new Float32Array(n * 3);
+          for (let i = 0; i < n; i++) {
+            const p = pool[i];
+            const fade = Math.max(0, 1.0 - p.age / p.life);
+            const streakScale = dt * (1.15 + 0.72 * p.hot);
+            const tx = p.x - p.relVx * streakScale;
+            const ty = Math.max(0.03, p.y - p.vy * dt * 2.2);
+            const tz = p.z - p.relVz * streakScale;
+            pos[i * 6 + 0] = tx; pos[i * 6 + 1] = ty; pos[i * 6 + 2] = tz;
+            pos[i * 6 + 3] = p.x; pos[i * 6 + 4] = p.y; pos[i * 6 + 5] = p.z;
+
+            const r = 2.35 * fade;
+            const gg = (p.hot > 0.44 ? 1.68 : 0.92) * fade;
+            const b = (p.hot > 0.76 ? 0.68 : 0.12) * fade;
+            col[i * 6 + 0] = r * 0.42; col[i * 6 + 1] = gg * 0.28; col[i * 6 + 2] = b * 0.12;
+            col[i * 6 + 3] = r;        col[i * 6 + 4] = gg;        col[i * 6 + 5] = b;
+
+            ptPos[i * 3 + 0] = p.x; ptPos[i * 3 + 1] = p.y; ptPos[i * 3 + 2] = p.z;
+            ptCol[i * 3 + 0] = r * 0.92; ptCol[i * 3 + 1] = gg * 0.92; ptCol[i * 3 + 2] = b * 0.92;
+          }
+          snaps.push({ pos, col, ptPos, ptCol, count: n });
+        }
+        groupSnaps.push(snaps);
+      }
+
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(maxSparks * 6), 3));
+      lineGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(maxSparks * 6), 3));
+      const lines = new THREE.LineSegments(
+        lineGeo,
+        new THREE.LineBasicMaterial({ vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false })
+      );
+      lines.frustumCulled = false;
+      core.scene.add(lines);
+
+      const ptGeo = new THREE.BufferGeometry();
+      ptGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(maxSparks * 3), 3));
+      ptGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(maxSparks * 3), 3));
+      const points = new THREE.Points(
+        ptGeo,
+        new THREE.PointsMaterial({
+          size: 0.24,
+          map: getSharedSparkDotTexture(),
+          vertexColors: true,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+          sizeAttenuation: true,
+        })
+      );
+      points.frustumCulled = false;
+      core.scene.add(points);
+
+      return {
+        update(gIdx, simIdx, suppressed = false) {
+          if (suppressed) {
+            lineGeo.setDrawRange(0, 0);
+            ptGeo.setDrawRange(0, 0);
+            return;
+          }
+          const snaps = groupSnaps[gIdx];
+          const sf = snaps[clamp(simIdx, 0, snaps.length - 1)];
+          if (sf.count > 0) {
+            lineGeo.attributes.position.array.set(sf.pos, 0);
+            lineGeo.attributes.color.array.set(sf.col, 0);
+            lineGeo.attributes.position.needsUpdate = true;
+            lineGeo.attributes.color.needsUpdate = true;
+            ptGeo.attributes.position.array.set(sf.ptPos, 0);
+            ptGeo.attributes.color.array.set(sf.ptCol, 0);
+            ptGeo.attributes.position.needsUpdate = true;
+            ptGeo.attributes.color.needsUpdate = true;
+          }
+          lineGeo.setDrawRange(0, sf.count * 2);
+          ptGeo.setDrawRange(0, sf.count);
+        },
+      };
+    }
+
+    // 5) 四轮渐隐胎印（支持任意爆胎轮位，按组独立渲染零飞线！）
+    function createMultiGroupWheelMarks() {
+      const maxTrail = 200;
+      const ribbons = WHEEL_OFFSETS.map(() => {
+        const posArr = new Float32Array(maxTrail * 2 * 3);
+        const colArr = new Float32Array(maxTrail * 2 * 3);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+        geo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+        const idx = [];
+        for (let i = 0; i < maxTrail - 1; i++) {
+          const b = i * 2;
+          idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+        }
+        geo.setIndex(idx);
+        const mesh = new THREE.Mesh(
+          geo,
+          new THREE.MeshBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.85,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        mesh.frustumCulled = false;
+        core.scene.add(mesh);
+        return { geo, posArr, colArr };
+      });
+
+      return {
+        update(gIdx, simIdx) {
+          const frames = GROUPS[gIdx].frames;
+          const bwi = GROUPS[gIdx].blown_wheel_idx;
+          const isSafeD = gIdx === 3;
+          const halfW = 0.11;
+          const startF = Math.max(0, simIdx - (maxTrail - 1));
+          for (let wi = 0; wi < 4; wi++) {
+            const rib = ribbons[wi];
+            const [lx, lz] = WHEEL_OFFSETS[wi];
+            let count = 0;
+            for (let k = startF; k <= simIdx; k++) {
+              const e = frames[k];
+              const cp = Math.cos(e.psi), sp = Math.sin(e.psi);
+              const wx = e.x + lx * cp - lz * sp;
+              const wz = e.y + lx * sp + lz * cp;
+              const nx = -sp, nz = cp;
+
+              const ageFade = smoothstep((k - startF) / Math.max(1, simIdx - startF));
+              const isThisBlown = wi === bwi && e.wheel_blown[wi] > 0.12;
+              const slipAmp = clamp((Math.abs(e.slip_angle_deg) - 2.5) / 18.0, 0, 1);
+              const brkAmp = clamp(e.brake_cmd, 0, 1);
+
+              let r, g, b;
+              if (isSafeD && e.wheel_blown[bwi] > 0.12) {
+                // D 组青绿稳定滑行轨迹
+                const intens = ageFade * (isThisBlown ? 0.85 : 0.30);
+                r = 0.10 * intens; g = 0.96 * intens; b = 0.72 * intens;
+              } else {
+                const danger = clamp(Math.max(isThisBlown ? 0.92 : 0.0, slipAmp * 0.95, brkAmp * 0.45), 0, 1);
+                if (danger > 0.08) {
+                  const intens = ageFade * (0.28 + 0.72 * danger);
+                  r = (isThisBlown && brkAmp < 0.2 ? 1.25 : 1.18) * intens;
+                  g = (isThisBlown && brkAmp < 0.2 ? 0.42 : 0.12) * intens;
+                  b = (isThisBlown && brkAmp < 0.2 ? 0.10 : 0.24) * intens;
+                } else {
+                  const faint = ageFade * 0.06;
+                  r = 0.08 * faint; g = 0.30 * faint; b = 0.44 * faint;
+                }
+              }
+
+              const bi = count * 6;
+              rib.posArr[bi + 0] = wx + nx * halfW; rib.posArr[bi + 1] = 0.024; rib.posArr[bi + 2] = wz + nz * halfW;
+              rib.posArr[bi + 3] = wx - nx * halfW; rib.posArr[bi + 4] = 0.024; rib.posArr[bi + 5] = wz - nz * halfW;
+              rib.colArr[bi + 0] = r; rib.colArr[bi + 1] = g; rib.colArr[bi + 2] = b;
+              rib.colArr[bi + 3] = r; rib.colArr[bi + 4] = g; rib.colArr[bi + 5] = b;
+              count++;
+            }
+            rib.geo.attributes.position.needsUpdate = true;
+            rib.geo.attributes.color.needsUpdate = true;
+            rib.geo.setDrawRange(0, Math.max(0, (count - 1) * 6));
+          }
+        },
+      };
+    }
+
+    // 6) D 组专属 3D 右盲区青绿雷达扫描扇区 + 7) S04 结尾轮胎冷青胎压自查高亮光环
+    function createBlindSpotRadar() {
+      const group = new THREE.Group();
+      const segs = 28;
+      const rIn = 0.95, rOut = 4.65;
+      const aStart = -THREE.MathUtils.degToRad(58);
+      const aEnd = +THREE.MathUtils.degToRad(26);
+      const verts = [], cols = [], indices = [];
+      for (let i = 0; i <= segs; i++) {
+        const ang = lerp(aStart, aEnd, i / segs);
+        // 车体右侧为 +Z 方向，所以雷达方向 (x = -sin(ang), z = +cos(ang)) 偏向车体右后盲区
+        const dx = Math.sin(ang);
+        const dz = Math.cos(ang);
+        verts.push(dx * rIn, 0.06, dz * rIn);
+        verts.push(dx * rOut, 0.06, dz * rOut);
+        cols.push(0.16, 1.32, 0.92, 0.05, 0.42, 0.32);
+        if (i < segs) {
+          const b = i * 2;
+          indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+      geo.setIndex(indices);
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({
+          vertexColors: true, transparent: true, opacity: 0.44,
+          blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false,
+        })
+      );
+      group.add(mesh);
+
+      // 扇区外缘亮弧与扫描射线
+      const arcPts = [];
+      for (let i = 0; i <= segs; i++) {
+        const ang = lerp(aStart, aEnd, i / segs);
+        arcPts.push(new THREE.Vector3(Math.sin(ang) * rOut, 0.09, Math.cos(ang) * rOut));
+      }
+      const arcLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(arcPts),
+        new THREE.LineBasicMaterial({ color: new THREE.Color(0.24, 1.48, 1.05), transparent: true, opacity: 0.92 })
+      );
+      group.add(arcLine);
+
+      const sweepGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0.10, 0), new THREE.Vector3(0, 0.10, rOut)]);
+      const sweepLine = new THREE.Line(
+        sweepGeo,
+        new THREE.LineBasicMaterial({ color: new THREE.Color(0.55, 1.85, 1.45), transparent: true, opacity: 0.95 })
+      );
+      group.add(sweepLine);
+
+      group.visible = false;
+      core.scene.add(group);
+      return {
+        update(ego, show, tGlob) {
+          group.visible = show;
+          if (!show) return;
+          group.position.set(ego.x, 0, ego.y);
+          group.rotation.y = -ego.psi;
+          const swAng = lerp(aStart, aEnd, 0.5 + 0.5 * Math.sin(tGlob * 4.5));
+          const pos = sweepGeo.attributes.position;
+          pos.setXYZ(0, Math.sin(swAng) * rIn, 0.10, Math.cos(swAng) * rIn);
+          pos.setXYZ(1, Math.sin(swAng) * rOut, 0.10, Math.cos(swAng) * rOut);
+          pos.needsUpdate = true;
+        },
+      };
+    }
+
+    function createTireCheckRings() {
+      const group = new THREE.Group();
+      const rings = [];
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.14, 1.25, 1.52),
+        transparent: true, opacity: 0.94,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      for (const [wx, wz] of WHEEL_OFFSETS) {
+        const torus = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.026, 12, 36), mat);
+        torus.position.set(wx, 0.36, wz + (wz < 0 ? -0.17 : +0.17));
+        group.add(torus);
+        rings.push(torus);
+      }
+      group.visible = false;
+      core.scene.add(group);
+      return {
+        update(ego, show, tGlob) {
+          group.visible = show;
+          if (!show) return;
+          group.position.set(ego.x, 0, ego.y);
+          group.rotation.y = -ego.psi;
+          const pulse = 1.0 + 0.08 * Math.sin(tGlob * 7.5);
+          for (const r of rings) r.scale.setScalar(pulse);
+        },
+      };
+    }
+
+    // 8) 封面专用：左侧猩红失控轨迹 + 右侧应急车道青色安全滑行双轨 3D 光带
+    function createCoverDualTrails() {
+      const grp = new THREE.Group();
+      grp.visible = false;
+      core.scene.add(grp);
+
+      function makeRibbon(pts, colRgb, halfW = 0.28) {
+        const verts = [], cols = [], idxs = [];
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          const pPrev = pts[Math.max(0, i - 1)];
+          const pNext = pts[Math.min(pts.length - 1, i + 1)];
+          const dx = pNext[0] - pPrev[0], dz = pNext[1] - pPrev[1];
+          const len = Math.hypot(dx, dz) || 1.0;
+          const nx = -dz / len, nz = dx / len;
+          const fade = 0.22 + 0.78 * (i / Math.max(1, pts.length - 1));
+          verts.push(p[0] + nx * halfW, 0.055, p[1] + nz * halfW);
+          verts.push(p[0] - nx * halfW, 0.055, p[1] - nz * halfW);
+          cols.push(colRgb[0] * fade, colRgb[1] * fade, colRgb[2] * fade);
+          cols.push(colRgb[0] * fade, colRgb[1] * fade, colRgb[2] * fade);
+          if (i < pts.length - 1) {
+            const b = i * 2;
+            idxs.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+        g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+        g.setIndex(idxs);
+        return new THREE.Mesh(
+          g,
+          new THREE.MeshBasicMaterial({
+            vertexColors: true, transparent: true, opacity: 0.92,
+            blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false,
+          })
+        );
+      }
+
+      // 从 A 组爆胎点到 t=4.65s 并延续逼近左护栏
+      const fiCov = Math.round(4.65 * 60);
+      const redPts = [];
+      for (let k = 120; k <= fiCov; k += 2) redPts.push([GROUPS[0].frames[k].x, GROUPS[0].frames[k].y]);
+      const rEnd = redPts[redPts.length - 1];
+      for (let k = 1; k <= 8; k++) redPts.push([rEnd[0] + k * 2.1, lerp(rEnd[1], 0.65, k / 8)]);
+
+      // D 组青色安全滑行轨映射至同一视野并平滑拐入右侧应急车道
+      const x0Vis = redPts[0][0];
+      const x1Vis = rEnd[0] + 18.0;
+      const dFrames = GROUPS[3].frames;
+      const dX0 = dFrames[120].x, dX1 = dFrames[640].x;
+      const greenPts = [];
+      for (let k = 120; k <= 640; k += 4) {
+        const ux = (dFrames[k].x - dX0) / Math.max(1.0, dX1 - dX0);
+        greenPts.push([x0Vis + ux * (x1Vis - x0Vis), dFrames[k].y]);
+      }
+
+      grp.add(makeRibbon(redPts, [1.55, 0.14, 0.28], 0.30));
+      grp.add(makeRibbon(greenPts, [0.14, 1.35, 0.92], 0.28));
+      return grp;
+    }
+
+    const sparks = createMultiGroupSparks();
+    const tireMarks = createMultiGroupWheelMarks();
+    const blindRadar = createBlindSpotRadar();
+    const tireRings = createTireCheckRings();
+    const coverDualTrails = createCoverDualTrails();
+
+    // =========================================================================
+    // 3. 四幕电影分镜时间轴与精确 Hit-Stop / 运镜计算（与原音轨误差 <= 0.017s！）
+    // =========================================================================
+    function hitStopPulse(dt) {
+      if (dt < 0 || dt > 0.42) return { lag: 0, imp: 0 };
+      const hold = 0.12, rec = 0.28, slow = 0.08;
+      const maxLag = hold * (1 - slow);
+      if (dt <= hold) {
+        return { lag: dt * (1 - slow), imp: 1.0 - 0.15 * (dt / hold) };
+      }
+      const u = (dt - hold) / rec;
+      return { lag: maxLag * 0.5 * (1 + Math.cos(Math.PI * u)), imp: Math.exp(-u * 4.8) * 0.85 };
+    }
+
+    function evaluateFullFilmFrame(fi) {
+      const acts = TL.acts;
+      const anc = TL.anchors;
+      const tGlob = fi / 60.0;
+      let actObj = acts[acts.length - 1];
+      for (const a of acts) {
+        if (fi >= a.start_frame && fi < a.end_frame) { actObj = a; break; }
+      }
+      const act = actObj.act;
+      const tLoc = (fi - actObj.start_frame) / 60.0;
+      const dur = actObj.dur_s;
+      const tCutS03 = TL.bgm_cutout_local_s03_s;
+
+      let groupIdx = 0;
+      let tSim = 2.0;
+      let hitImp = 0.0;
+      let camOff = new THREE.Vector3(-12.2, 13.8, +10.8);
+      let lookOff = new THREE.Vector3(+2.0, 0.75, 0.0);
+      let shake = 0.0;
+      let badgeKey = 'badgeS01';
+      let accentCol = '#FF3B5C';
+      let statusKey = 'stS01Blow';
+      let statusCol = '#FACC15';
+      let statusBorder = 'rgba(250, 204, 21, 0.92)';
+      let statusBg = 'rgba(34, 24, 8, 0.86)';
+      let calloutCard = null;
+      let modelRefAlpha = 0.0;
+      let highlight39 = false;
+      let showRadar = false;
+      let showTireRings = false;
+      let boardAlpha = 0.0;
+      let boardProg = 0.0;
+      let showTireCheck = false;
+      let tireFocusAlpha = 0.0;
+      let fadeOutAlpha = 0.0;
+      let hideHeroTag = false;
+
+      // -----------------------------------------------------------------------
+      // S01：前 2.5s 20° 低机位特写左前爆胎加密火花 -> 拉升至 40° 战术斜俯视 + 90%/0% 反差大字
+      // -----------------------------------------------------------------------
+      if (act === 'S01') {
+        groupIdx = 0;
+        const b1 = anc.b1_s01_blow_local_s;
+        if (tLoc < 2.5) {
+          const u = tLoc / 2.5;
+          tSim = lerp(1.94, 3.25, u);
+          // 20° 低机位左前贴地俯冲（已按精修①拉远 +18% 呼吸边距）
+          camOff.set(lerp(+8.4, +7.6, u), lerp(4.25, 3.95, u), lerp(-9.4, -8.8, u));
+          lookOff.set(+0.5, 0.72, -0.15);
+          if (tLoc >= 0.25) shake = 0.14 * Math.exp(-(tLoc - 0.25) * 4.2);
+          statusKey = 'stS01Blow';
+        } else if (tLoc < b1) {
+          const u = smoothstep((tLoc - 2.5) / Math.max(0.5, b1 - 2.5));
+          tSim = lerp(3.25, 5.31, u);
+          camOff.lerpVectors(new THREE.Vector3(+7.6, 3.95, -8.8), new THREE.Vector3(-12.6, 13.8, +10.8), u);
+          lookOff.lerpVectors(new THREE.Vector3(+0.5, 0.72, -0.15), new THREE.Vector3(+1.4, 0.82, +0.2), u);
+          statusKey = 'stS01Spin';
+          statusCol = '#FF4D6D'; statusBorder = 'rgba(244, 63, 94, 0.94)'; statusBg = 'rgba(38, 10, 20, 0.88)';
+        } else {
+          const u = (tLoc - b1) / Math.max(0.5, dur - b1);
+          tSim = lerp(4.20, 5.65, u);
+          const ang = lerp(0.70, 0.95, u);
+          camOff.set(-Math.cos(ang) * 16.5, lerp(13.8, 12.2, u), Math.sin(ang) * 15.0);
+          lookOff.set(+0.4, 0.85, +0.2);
+          statusKey = 'stS01Spin';
+          statusCol = '#FF4D6D'; statusBorder = 'rgba(244, 63, 94, 0.94)'; statusBg = 'rgba(38, 10, 20, 0.88)';
+        }
+        if (tLoc >= b1 - 0.18) {
+          calloutCard = {
+            subKey: 's01CardSub', mainKey: 's01CardMain',
+            mainCol: '#FACC15', subCol: '#FCA5A5', borderCol: '#FF3B5C',
+            bgCol: 'rgba(30, 10, 22, 0.90)', big: true,
+            alpha: smoothstep((tLoc - (b1 - 0.18)) / 0.25),
+          };
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // S02：Group A 左前爆胎 + 本能重刹 (6s 权威印记 + t=2.74s 重刹 + t=5.31s 侧翻 Hit-Stop + 30场锚点)
+      // -----------------------------------------------------------------------
+      else if (act === 'S02') {
+        groupIdx = 0;
+        badgeKey = 'badgeS02';
+        accentCol = '#F43F5E';
+        const b2 = anc.b2_s02_brake_local_s;
+        const b3 = anc.b3_s02_flip_local_s;
+
+        // 左下角静默展示 6 秒权威印记
+        if (tLoc <= 6.2) {
+          modelRefAlpha = tLoc < 0.35 ? tLoc / 0.35 : (tLoc > 5.5 ? Math.max(0, 1 - (tLoc - 5.5) / 0.7) : 1.0);
+        }
+
+        if (tLoc < b2) {
+          const u = tLoc / Math.max(0.5, b2);
+          tSim = lerp(1.55, 2.74, u);
+          const uDive = smoothstep((tSim - 1.95) / 0.75);
+          camOff.lerpVectors(new THREE.Vector3(-12.4, 13.2, +10.6), new THREE.Vector3(+8.2, 4.25, -9.2), uDive);
+          lookOff.lerpVectors(new THREE.Vector3(+2.2, 0.72, 0), new THREE.Vector3(+0.3, 0.80, -0.1), uDive);
+          if (tSim >= 1.98) shake = 0.14 * Math.exp(-(tSim - 1.98) * 5.0);
+          if (tSim >= 2.0) {
+            statusKey = 'stS02Blow'; statusCol = '#FACC15';
+          } else {
+            statusKey = 'stS02Cruise'; statusCol = '#38BDF8'; statusBorder = 'rgba(56, 189, 248, 0.82)'; statusBg = 'rgba(8, 18, 34, 0.84)';
+          }
+        } else if (tLoc < b3) {
+          const u = (tLoc - b2) / Math.max(0.5, b3 - b2);
+          tSim = lerp(2.74, 5.31, u);
+          // 20° 低机位拉远俯冲 -> 32° 侧后跟拍完整呈现后轴卸荷甩尾
+          const uSwing = smoothstep(clamp((u - 0.12) / 0.65, 0, 1));
+          camOff.lerpVectors(new THREE.Vector3(+8.2, 4.25, -9.2), new THREE.Vector3(-12.2, 9.0, -9.0), uSwing);
+          camOff.z -= Math.sin(uSwing * Math.PI) * 2.2;
+          lookOff.lerpVectors(new THREE.Vector3(+0.3, 0.80, -0.1), new THREE.Vector3(+0.8, 0.85, +0.1), uSwing);
+          if (tLoc - b2 < 0.7) shake = 0.12 * Math.exp(-(tLoc - b2) * 4.5);
+          statusKey = 'stS02Brake'; statusCol = '#FF4D6D'; statusBorder = 'rgba(244, 63, 94, 0.94)'; statusBg = 'rgba(36, 10, 20, 0.88)';
+        } else {
+          // 爆点 b3：t=5.31s 32° 立体侧翻触发 0.12s Hit-Stop + 10% 外圈暗猩红瞬闪 + 尾段缓慢环绕运镜
+          const dtFlip = tLoc - b3;
+          const hs = hitStopPulse(dtFlip);
+          hitImp = hs.imp;
+          const u = clamp((dtFlip - hs.lag) / Math.max(0.5, dur - b3), 0, 1);
+          tSim = lerp(5.31, 6.45, Math.min(1.0, u * 1.45));
+          // 3D 缓慢环绕运镜（严禁静止死帧！）
+          const orbAng = lerp(-2.35, -0.95, easeOut(u));
+          const rad = lerp(15.2, 18.2, easeOut(u));
+          camOff.set(Math.cos(orbAng) * rad, lerp(9.0, 10.6, u), Math.sin(orbAng) * rad);
+          lookOff.set(-0.2, 0.88, +0.2);
+          if (dtFlip < 0.9) shake = 0.22 * Math.exp(-dtFlip * 4.8);
+          statusKey = 'stS02Roll'; statusCol = '#FF3B5C'; statusBorder = 'rgba(244, 63, 94, 0.98)'; statusBg = 'rgba(42, 10, 20, 0.90)';
+
+          if (dtFlip >= 1.8) {
+            calloutCard = {
+              subKey: 's02StatTitle', mainKey: 's02StatLine',
+              mainCol: '#FFFFFF', subCol: '#FF8098', borderCol: '#F43F5E',
+              bgCol: 'rgba(32, 10, 22, 0.88)', big: false,
+              alpha: smoothstep((dtFlip - 1.8) / 0.40),
+            };
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // S03：前半段 Group B (不刹猛打+76° -> 硬切空 0.12s Hit-Stop 弹弓反甩撞护栏)
+      //      后半段 Group C (左后轮爆胎 -> 前1秒假稳态 -> 触刹 113.9°/s 2.23s 陀螺侧翻 Hit-Stop)
+      // -----------------------------------------------------------------------
+      else if (act === 'S03') {
+        const b4 = anc.b4_s03_lag_local_s;
+        const b5 = anc.b5_s03_bite_cut_local_s;
+        const b6 = anc.b6_s03_rear_flip_local_s;
+        const tCStart = Math.min(b6 - 14.5, Math.max(b5 + 11.5, 0.58 * dur));
+
+        if (tLoc < tCStart) {
+          groupIdx = 1;
+          badgeKey = 'badgeS03B';
+          accentCol = '#FB923C';
+          if (tLoc < b4) {
+            const u = tLoc / Math.max(0.5, b4);
+            tSim = lerp(1.85, 3.05, u);
+            camOff.lerpVectors(new THREE.Vector3(-12.2, 12.8, +10.2), new THREE.Vector3(+8.4, 4.4, -9.2), smoothstep(u));
+            lookOff.set(+0.6, 0.80, 0.0);
+            statusKey = 'stS03BStart'; statusCol = '#FACC15'; statusBorder = 'rgba(251, 146, 60, 0.92)'; statusBg = 'rgba(36, 22, 10, 0.86)';
+          } else if (tLoc < tCutS03) {
+            // 放慢微特写 0.45s 瘪胎响应迟钝滞后
+            const u = (tLoc - b4) / Math.max(0.5, tCutS03 - b4);
+            tSim = lerp(3.05, 4.42, u);
+            camOff.lerpVectors(new THREE.Vector3(+8.4, 4.4, -9.2), new THREE.Vector3(+7.8, 4.15, +9.4), smoothstep(u));
+            lookOff.set(+0.4, 0.82, 0.0);
+            statusKey = 'stS03BLag'; statusCol = '#FACC15'; statusBorder = 'rgba(250, 204, 21, 0.94)'; statusBg = 'rgba(36, 26, 10, 0.88)';
+          } else {
+            // 精准卡死 BGM 硬切空时刻 tCutS03 (ZH @71.04s / EN @67.99s)：0.12s Hit-Stop + 低机位剧烈弹弓反甩！
+            const dtCut = tLoc - tCutS03;
+            const hs = hitStopPulse(dtCut);
+            hitImp = hs.imp;
+            const u = clamp((dtCut - hs.lag) / Math.max(0.5, tCStart - tCutS03), 0, 1);
+            tSim = lerp(4.42, 6.95, Math.min(1.0, u * 1.18));
+            // 低机位急拉至侧后全景，完整呈现横跨 5.52m 冲过两条车道以 67 km/h 撞击左护栏
+            const uPull = smoothstep(Math.min(1.0, u * 1.45));
+            camOff.lerpVectors(new THREE.Vector3(-9.8, 5.2, +9.6), new THREE.Vector3(-15.8, 12.2, +11.6), uPull);
+            lookOff.set(+0.6, 0.80, -0.5);
+            if (dtCut < 1.0) shake = Math.max(shake, 0.24 * Math.exp(-dtCut * 4.2));
+            if (Math.abs(tSim - 6.36) < 0.25) shake = Math.max(shake, 0.20);
+            statusKey = tSim >= 6.15 ? 'stS03BCrash' : 'stS03BBite';
+            statusCol = '#FF3B5C'; statusBorder = 'rgba(244, 63, 94, 0.98)'; statusBg = 'rgba(40, 10, 20, 0.90)';
+
+            if (dtCut >= 4.2) {
+              calloutCard = {
+                subKey: 's03BStatTitle', mainKey: 's03BStatLine',
+                mainCol: '#FFFFFF', subCol: '#FDBA74', borderCol: '#FB923C',
+                bgCol: 'rgba(34, 16, 12, 0.88)', big: false,
+                alpha: smoothstep((dtCut - 4.2) / 0.40),
+              };
+            }
+          }
+        } else {
+          // 后半段：Group C 左后轮爆胎（火花与轮毂警示精准落于索引 2 左后轮！）
+          groupIdx = 2;
+          badgeKey = 'badgeS03C';
+          accentCol = '#FF3B5C';
+          if (tLoc < b6) {
+            const u = clamp((tLoc - tCStart) / Math.max(0.5, b6 - tCStart), 0, 1);
+            tSim = lerp(1.88, 4.23, u);
+            // 前 1 秒平稳 32° 左后侧机位，清晰直视左后轮爆胎与方向盘几乎纹丝不动的假稳态！
+            const uMid = smoothstep(clamp((tSim - 2.95) / 1.1, 0, 1));
+            camOff.lerpVectors(new THREE.Vector3(-10.8, 6.2, -8.6), new THREE.Vector3(-12.6, 9.6, -10.2), uMid);
+            lookOff.set(-0.2, 0.78, -0.2);
+            if (tSim >= 3.55) shake = 0.16 * clamp((tSim - 3.55) / 0.65, 0, 1);
+            if (tSim < 3.0) {
+              statusKey = 'stS03CCalm'; statusCol = '#FACC15'; statusBorder = 'rgba(250, 204, 21, 0.92)'; statusBg = 'rgba(32, 24, 10, 0.86)';
+            } else {
+              statusKey = 'stS03CBrake'; statusCol = '#FF4D6D'; statusBorder = 'rgba(244, 63, 94, 0.96)'; statusBg = 'rgba(38, 10, 20, 0.88)';
+            }
+          } else {
+            // b6 瞬间：2.23s 极剧烈 3D 陀螺侧翻 Hit-Stop + 环绕镜头
+            const dtFlip = tLoc - b6;
+            const hs = hitStopPulse(dtFlip);
+            hitImp = hs.imp;
+            const u = clamp((dtFlip - hs.lag) / Math.max(0.5, dur - b6), 0, 1);
+            tSim = lerp(4.23, 5.45, Math.min(1.0, u * 1.35));
+            const orbAng = lerp(-2.45, -1.20, easeOut(u));
+            camOff.set(Math.cos(orbAng) * 15.8, lerp(9.6, 11.2, u), Math.sin(orbAng) * 15.8);
+            lookOff.set(0.0, 0.90, 0.0);
+            if (dtFlip < 0.9) shake = 0.24 * Math.exp(-dtFlip * 4.5);
+            statusKey = 'stS03CRoll'; statusCol = '#FF3B5C'; statusBorder = 'rgba(244, 63, 94, 0.98)'; statusBg = 'rgba(42, 10, 20, 0.90)';
+
+            calloutCard = {
+              subKey: 's03CStatTitle', mainKey: 's03CStatLine',
+              mainCol: '#FFFFFF', subCol: '#FF8098', borderCol: '#FF3B5C',
+              bgCol: 'rgba(36, 10, 22, 0.88)', big: false,
+              alpha: smoothstep(dtFlip / 0.35),
+            };
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // S04：Group D 官方保命铁律 (36° 稳拍 + 右盲区青绿雷达扇区 + 8.45s 停稳)
+      //      + 120 场终局榜 & 速度断崖 (背景 3D 缓慢环绕运镜零死帧) + 胎压自查高亮圈 + 断电收尾
+      // -----------------------------------------------------------------------
+      else {
+        groupIdx = 3;
+        badgeKey = 'badgeS04D';
+        accentCol = '#34D399';
+        highlight39 = true;
+        const b7 = anc.b7_s04_safe_stop_local_s;
+        const b8 = anc.b8_s04_board_local_s;
+        const tBoard = Math.max(b7 + 1.35, b8 - 0.35);
+        const tTireFocus = dur - 6.8;
+
+        if (tLoc < tBoard) {
+          if (tLoc < b7) {
+            const u = tLoc / Math.max(0.5, b7);
+            tSim = lerp(1.80, 10.45, u);
+            // 36° 稳定战术跟拍 -> 车速 < 60 拉高左后上方俯视，完整敞开右盲区青绿雷达与应急车道视野（绝不被右护栏遮挡！）
+            const uRadar = smoothstep(clamp((tSim - 5.0) / 2.2, 0, 1));
+            camOff.lerpVectors(new THREE.Vector3(-12.6, 11.4, -8.8), new THREE.Vector3(-13.8, 15.2, -10.8), uRadar);
+            lookOff.lerpVectors(new THREE.Vector3(+2.2, 0.75, 0.0), new THREE.Vector3(+1.4, 0.65, +3.2), uRadar);
+          } else {
+            const u2 = clamp((tLoc - b7) / Math.max(0.5, tBoard - b7), 0, 1);
+            tSim = lerp(10.45, 11.95, u2);
+            camOff.set(lerp(-13.8, -12.4, u2), lerp(15.2, 12.2, u2), lerp(-10.8, -9.8, u2));
+            lookOff.set(+0.6, 0.75, +1.2);
+          }
+          showRadar = tSim >= 5.2 && tSim <= 10.6;
+          statusCol = '#34D399'; statusBorder = 'rgba(52, 211, 153, 0.94)'; statusBg = 'rgba(10, 34, 34, 0.88)';
+          if (tSim >= 10.15) {
+            statusKey = 'stS04DStop';
+            calloutCard = {
+              subKey: 's04DStatTitle', mainKey: 's04DStatLine',
+              mainCol: '#6EE7B7', subCol: '#CBD5E1', borderCol: '#34D399',
+              bgCol: 'rgba(10, 36, 36, 0.90)', big: false,
+              alpha: smoothstep((tSim - 10.15) / 0.45),
+            };
+          } else if (tSim >= 5.2) {
+            statusKey = 'stS04DRadar';
+          } else if (tSim >= 2.5) {
+            statusKey = 'stS04DStable';
+          } else {
+            statusKey = 'stS04DHold';
+          }
+        } else {
+          // 终局榜段：背景持续保持 #120 停靠后 3D 缓慢环绕巡航，末尾聚焦轮胎冷青胎压自查高亮圈！
+          tSim = 11.95;
+          badgeKey = 'badgeBoard';
+          const uB = clamp((tLoc - tBoard) / Math.max(1.0, dur - tBoard), 0, 1);
+          boardProg = uB;
+          showTireCheck = tLoc >= dur - 9.5;
+          hideHeroTag = true;
+
+          if (tLoc < tTireFocus) {
+            boardAlpha = smoothstep((tLoc - tBoard) / 0.45);
+            const orb = lerp(0.75, 1.55, uB);
+            camOff.set(-Math.cos(orb) * 16.5, 9.8, Math.sin(orb) * 16.5);
+            lookOff.set(+0.2, 0.72, 0.0);
+          } else {
+            // 末尾提醒检查胎压：终局榜平滑淡出至 0.16 轻透（或完全让路），3D 镜头平滑低机位推近冷青胎压高亮圈！
+            const uTire = smoothstep((tLoc - tTireFocus) / Math.max(1.2, dur - 0.55 - tTireFocus));
+            boardAlpha = lerp(1.0, 0.0, smoothstep((tLoc - tTireFocus) / 0.85));
+            tireFocusAlpha = smoothstep((tLoc - (tTireFocus + 0.55)) / 0.55);
+            showTireRings = true;
+            // 低机位平滑绕左前轮特写（完整呈现整车溜背车头 + 冷青 3D 胎压自查圆环）
+            camOff.lerpVectors(new THREE.Vector3(-12.5, 8.8, +12.5), new THREE.Vector3(+6.8, 2.55, -6.8), uTire);
+            lookOff.lerpVectors(new THREE.Vector3(+0.2, 0.72, 0.0), new THREE.Vector3(+0.45, 0.55, -0.35), uTire);
+          }
+        }
+
+        // SOP 2.2 断电收尾铁律：末句落音后 0.45s 干脆平滑黑屏断电！
+        const tFadeStart = dur - 0.45;
+        if (tLoc >= tFadeStart) {
+          fadeOutAlpha = clamp((tLoc - tFadeStart) / 0.40, 0, 1);
+        }
+      }
+
+      const sampled = sampleGroup(groupIdx, tSim);
+      const e = sampled.ego;
+      const gMeta = GROUPS[groupIdx];
+      const isRoll = gMeta.t_rollover > 0 && tSim >= gMeta.t_rollover;
+
+      const camPos = new THREE.Vector3(e.x + camOff.x, camOff.y, e.y + camOff.z);
+      const camLook = new THREE.Vector3(e.x + lookOff.x, lookOff.y, e.y + lookOff.z);
+      if (shake > 0.004) {
+        camPos.x += Math.sin(tGlob * 83.0) * shake;
+        camPos.y += Math.cos(tGlob * 97.0) * shake * 0.7;
+        camPos.z += Math.sin(tGlob * 71.0) * shake;
+      }
+
+      return {
+        groupIdx, tSim, simIdx: sampled.simIdx, tGlob,
+        ego: e, traffic: sampled.traffic,
+        isRoll, isCrimsonWire: isRoll,
+        hitImp, camPos, camLook,
+        badgeKey, accentCol, statusKey, statusCol, statusBorder, statusBg,
+        calloutCard, modelRefAlpha, highlight39,
+        showRadar, showTireRings,
+        boardAlpha, boardProg, showTireCheck, tireFocusAlpha, fadeOutAlpha,
+        hideHeroTag, hideAllHud: false,
+      };
+    }
+
+    // 封面纯净 4K 3D 剧照态（20° 戏剧性低机位：#120 左前轮 2.8x 火花 + 偏航箭头 + 左侧猩红失控轨 vs 右侧青色安全轨）
+    function evaluateCoverState() {
+      const tSim = 4.65;
+      const sampled = sampleGroup(0, tSim);
+      const e = { ...sampled.ego, brake_cmd: 1.0, yaw_moment_nm: -2450.0 };
+      // 20° 低机位偏左前斜拍：左侧露出猩红失控轨与护栏，右侧露出应急车道青色安全轨，#120 位于画面下半中黄金焦点！
+      const camPos = new THREE.Vector3(e.x + 11.2, 4.65, e.y - 10.6);
+      const camLook = new THREE.Vector3(e.x - 1.2, 0.85, e.y + 1.85);
+      return {
+        groupIdx: 0, tSim, simIdx: sampled.simIdx, tGlob: tSim,
+        ego: e, traffic: sampled.traffic,
+        isRoll: false, isCrimsonWire: false,
+        hitImp: 0, camPos, camLook,
+        showRadar: false, showTireRings: false,
+        boardAlpha: 0, fadeOutAlpha: 0,
+        hideAllHud: true,
+      };
+    }
+
+    // =========================================================================
+    // 4. 将单帧状态应用至 3D 舞台并渲染
+    // =========================================================================
+    function applyStateTo3D(st, allowFreeOrbit = false) {
+      const e = st.ego;
+      const gMeta = GROUPS[st.groupIdx];
+      const bwi = gMeta.blown_wheel_idx; // 0=FL, 2=RL
+
+      // 主角位姿 + 重刹点头 + 侧翻
+      heroCar.root.position.set(e.x, 0, e.y);
+      heroCar.root.rotation.y = -e.psi;
+      const rollRad = THREE.MathUtils.degToRad(e.roll_deg);
+      const pitchDeg = st.isRoll ? 0.0 : -2.85 * clamp(e.brake_cmd, 0, 1);
+      heroCar.chassisPivot.rotation.x = rollRad;
+      heroCar.chassisPivot.rotation.z = THREE.MathUtils.degToRad(pitchDeg);
+      heroCar.chassisPivot.position.y = Math.sin(Math.abs(rollRad)) * 0.62 - (st.isRoll ? 0.0 : 0.045 * clamp(e.brake_cmd, 0, 1));
+
+      // 封面模式下适当加强主角冷青线框与稍收敛火花亮度，确保 260px 小图车体与火花双高辨识！
+      if (heroCar.wireMat) {
+        const rollMix = st.isRoll ? clamp((st.tSim - gMeta.t_rollover) / 0.35, 0.35, 1.0) : 0.0;
+        const cyanBoost = MODE === 'cover' ? new THREE.Color(0.18, 1.85, 2.20) : new THREE.Color(0.12, 1.48, 1.78);
+        const crimBoost = new THREE.Color(1.85, 0.20, 0.36);
+        heroCar.wireMat.color.copy(cyanBoost).lerp(crimBoost, rollMix);
+      }
+
+      // 细长 LED 猩红尾灯带 + 克制贴地反光
+      const brk = clamp(e.brake_cmd, 0, 1);
+      if (heroCar.tlMat) {
+        if (brk > 0.10) {
+          heroCar.tlMat.color.setRGB(2.15 * brk, 0.14 * brk, 0.28 * brk);
+          core.brakeLight.position.set(e.x - Math.cos(e.psi) * 2.55, 0.58, e.y - Math.sin(e.psi) * 2.55);
+          core.brakeLight.intensity = 2.4 * brk;
+        } else {
+          heroCar.tlMat.color.setRGB(0.30, 0.04, 0.08);
+          core.brakeLight.intensity = 0.0;
+        }
+      }
+
+      // 四轮转向/滚转 + 精准爆胎轮位微沉偏斜与金橙高亮轮毂圈（S04 终局停稳/胎压自查段恢复冷青自查态）
+      const suppressSparks = Boolean(st.showTireRings || st.boardAlpha > 0.02);
+      const steerRad = -THREE.MathUtils.degToRad(e.steer_wheel_deg / 14.2);
+      const wheelSpin = -e.x / 0.34;
+      for (let wi = 0; wi < heroCar.wheelPivots.length; wi++) {
+        const w = heroCar.wheelPivots[wi];
+        w.pivot.rotation.y = wi < 2 ? steerRad : 0.0;
+        w.spinGroup.rotation.z = wheelSpin;
+        const isBlown = !suppressSparks && e.wheel_blown[wi] > 0.12;
+        if (isBlown) {
+          w.pivot.position.set(w.basePos.x, w.basePos.y - 0.075, w.basePos.z);
+          w.pivot.rotation.x = THREE.MathUtils.degToRad(7.5 + 1.5 * Math.sin(st.tGlob * 45.0));
+          w.rimMat.color.setRGB(2.05, 1.15, 0.24);
+        } else {
+          w.pivot.position.copy(w.basePos);
+          w.pivot.rotation.x = 0.0;
+          w.rimMat.color.setRGB(0.10, 0.88, 1.06);
+        }
+      }
+
+      // 爆胎点地面橙红微反光（精准跟随 FL 或 RL！）
+      if (!suppressSparks && e.wheel_blown[bwi] > 0.12 && e.speed_kmh > 8.0) {
+        const [wlx, wlz] = WHEEL_OFFSETS[bwi];
+        const cp = Math.cos(e.psi), sp = Math.sin(e.psi);
+        core.sparkLight.position.set(e.x + wlx * cp - (wlz - 0.25) * sp, 0.44, e.y + wlx * sp + (wlz - 0.25) * cp);
+        core.sparkLight.intensity = 3.6 * (0.72 + 0.28 * Math.sin(st.tGlob * 67.0));
+      } else {
+        core.sparkLight.intensity = 0.0;
+      }
+
+      // 周边车流更新
+      for (let k = 0; k < maxTraffic; k++) {
+        const tc = trafficCars[k];
+        if (k < st.traffic.length) {
+          const tr = st.traffic[k];
+          tc.root.visible = true;
+          tc.root.position.set(tr[0], 0, tr[1]);
+          tc.root.rotation.y = 0;
+          const spin = -tr[0] / 0.34;
+          for (const w of tc.wheelPivots) w.spinGroup.rotation.z = spin;
+        } else {
+          tc.root.visible = false;
+        }
+      }
+
+      // 火花 / 四轮胎印 / 偏航力矩弯箭头 / D组右盲区雷达 / 胎压自查高亮圈
+      sparks.update(st.groupIdx, st.simIdx, suppressSparks);
+      tireMarks.update(st.groupIdx, st.simIdx);
+      yawArrow.update(e);
+      blindRadar.update(e, Boolean(st.showRadar), st.tGlob);
+      tireRings.update(e, Boolean(st.showTireRings), st.tGlob);
+      coverDualTrails.visible = (MODE === 'cover');
+
+      // 相机 + < 8.0m 防路灯杆穿镜自动淡出！
+      if (!allowFreeOrbit || !core.cameraRig.freeOrbit) {
+        core.camera.position.copy(st.camPos);
+        core.camera.lookAt(st.camLook);
+      } else {
+        core.controls.target.set(e.x, 0.9, e.y);
+        core.controls.update();
+      }
+      core.camera.updateMatrixWorld();
+      core.updateProximityFade(new THREE.Vector3(e.x, 0.9, e.y));
+      // 额外护航：距离主角车体 < 10.5m 的路灯杆同样自动隐身，彻底杜绝 D 组应急车道靠边遮挡车体或雷达！
+      for (const item of core._fadeObstacles) {
+        if (Math.hypot(item.anchor.x - e.x, item.anchor.z - e.y) < 10.5) {
+          item.group.visible = false;
+        }
+      }
+
+      core.render();
+      hud.draw(st, META, core.camera);
+    }
+
+    // =========================================================================
+    // 5. 暴露确定性步进入口 + 离线交互控制逻辑
+    // =========================================================================
+    let activeGroup = 0;
+    let currentFrame = 0;
+
+    function evaluateInteractiveFrame(gIdx, simFi) {
+      const tSim = clamp(simFi / 60.0, 0, 12.0);
+      const sampled = sampleGroup(gIdx, tSim);
+      const e = sampled.ego;
+      const gMeta = GROUPS[gIdx];
+      const isRoll = gMeta.t_rollover > 0 && tSim >= gMeta.t_rollover;
+
+      // 交互模式默认平滑跟拍视角（点击 Free Orbit 可 360° 自由拖拽）
+      const off = gIdx === 2
+        ? new THREE.Vector3(-11.2, 6.8, -8.8)
+        : (gIdx === 3 ? new THREE.Vector3(-13.4, 11.8, +10.8) : new THREE.Vector3(-12.2, 9.2, -9.2));
+      const camPos = new THREE.Vector3(e.x + off.x, off.y, e.y + off.z);
+      const camLook = new THREE.Vector3(e.x + 0.8, 0.80, e.y);
+      const bMap = ['badgeS02', 'badgeS03B', 'badgeS03C', 'badgeS04D'];
+      const aMap = ['#F43F5E', '#FB923C', '#FF3B5C', '#34D399'];
+      let statusKey = 'stS02Cruise';
+      if (gIdx === 0) statusKey = isRoll ? 'stS02Roll' : (tSim >= 2.74 ? 'stS02Brake' : (tSim >= 2.0 ? 'stS02Blow' : 'stS02Cruise'));
+      else if (gIdx === 1) statusKey = tSim >= 6.1 ? 'stS03BCrash' : (tSim >= 4.4 ? 'stS03BBite' : (tSim >= 3.0 ? 'stS03BLag' : 'stS03BStart'));
+      else if (gIdx === 2) statusKey = isRoll ? 'stS03CRoll' : (tSim >= 3.0 ? 'stS03CBrake' : 'stS03CCalm');
+      else statusKey = tSim >= 10.1 ? 'stS04DStop' : (tSim >= 5.2 ? 'stS04DRadar' : (tSim >= 2.5 ? 'stS04DStable' : 'stS04DHold'));
+
+      return {
+        groupIdx: gIdx, tSim, simIdx: sampled.simIdx, tGlob: tSim,
+        ego: e, traffic: sampled.traffic,
+        isRoll, isCrimsonWire: isRoll, hitImp: 0,
+        camPos, camLook,
+        badgeKey: bMap[gIdx], accentCol: aMap[gIdx],
+        statusKey, statusCol: gIdx === 3 ? '#34D399' : '#FF4D6D',
+        statusBorder: aMap[gIdx], statusBg: gIdx === 3 ? 'rgba(10,34,34,0.88)' : 'rgba(34,10,20,0.86)',
+        calloutCard: null, modelRefAlpha: 1.0,
+        highlight39: gIdx === 3,
+        showRadar: gIdx === 3 && tSim >= 5.2 && tSim <= 10.6,
+        showTireRings: false,
+        boardAlpha: 0, fadeOutAlpha: 0,
+        hideHeroTag: false, hideAllHud: false,
+      };
+    }
+
+    function setFrame(fi) {
+      if (MODE === 'cover') {
+        applyStateTo3D(evaluateCoverState(), false);
+        return 0;
+      }
+      if (MODE === 'capture') {
+        const idx = clamp(Math.round(fi), 0, TOTAL_FRAMES - 1);
+        currentFrame = idx;
+        applyStateTo3D(evaluateFullFilmFrame(idx), false);
+        return idx;
+      }
+      const idx = clamp(Math.round(fi), 0, GROUPS[activeGroup].frames.length - 1);
+      currentFrame = idx;
+      const st = evaluateInteractiveFrame(activeGroup, idx);
+      applyStateTo3D(st, true);
+      const sl = document.getElementById('slider-frame');
+      const lb = document.getElementById('lbl-time');
+      if (sl) { sl.max = String(GROUPS[activeGroup].frames.length - 1); sl.value = String(idx); }
+      if (lb) {
+        const dtB = st.tSim - META.t_blowout;
+        lb.textContent = `T ${dtB >= 0 ? '+' : '-'}${Math.abs(dtB).toFixed(2)}s`;
+      }
+      return idx;
+    }
+
+    window.setFrame = setFrame;
+    window.N_FRAMES = TOTAL_FRAMES;
+    window.getHudStaticTexts = () => getEp06HudStaticTexts(hud.lang);
+    window.__USING_GLB__ = Boolean(heroCar.usingGlb);
+    window.__L2_READY__ = true;
+
+    setFrame(0);
+
+    if (!CAPTURE_MODE) {
+      let playing = true;
+      let lastTs = performance.now();
+      let acc = 0;
+
+      const btnPlay = document.getElementById('btn-play');
+      const btnCam = document.getElementById('btn-cam');
+      const btnLang = document.getElementById('btn-lang');
+      const slider = document.getElementById('slider-frame');
+      const grpBtns = Array.from(document.querySelectorAll('.grp-btn'));
+
+      grpBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeGroup = Number(btn.dataset.g);
+          grpBtns.forEach(b => b.classList.toggle('active', b === btn));
+          setFrame(Math.round(1.5 * 60));
+        });
+      });
+      btnPlay.addEventListener('click', () => {
+        playing = !playing;
+        btnPlay.textContent = playing ? '暂停' : '播放';
+      });
+      btnCam.addEventListener('click', () => {
+        core.cameraRig.freeOrbit = !core.cameraRig.freeOrbit;
+        core.controls.enabled = core.cameraRig.freeOrbit;
+        btnCam.textContent = core.cameraRig.freeOrbit ? '自由环绕 Free Orbit' : '跟随运镜';
+      });
+      btnLang.addEventListener('click', () => {
+        hud.setLang(hud.lang === 'zh' ? 'en' : 'zh');
+        setFrame(currentFrame);
+      });
+      slider.addEventListener('input', () => {
+        playing = false;
+        btnPlay.textContent = '播放';
+        setFrame(Number(slider.value));
+      });
+      window.addEventListener('resize', () => {
+        core.resize(window.innerWidth, window.innerHeight);
+        hud.resize(window.innerWidth, window.innerHeight);
+        setFrame(currentFrame);
+      });
+
+      function tick(now) {
+        requestAnimationFrame(tick);
+        const dt = Math.min(0.1, (now - lastTs) / 1000.0);
+        lastTs = now;
+        if (playing) {
+          acc += dt * 60.0;
+          if (acc >= 1.0) {
+            const step = Math.floor(acc);
+            acc -= step;
+            setFrame((currentFrame + step) % GROUPS[activeGroup].frames.length);
+          }
+        } else if (core.cameraRig.freeOrbit) {
+          const st = evaluateInteractiveFrame(activeGroup, currentFrame);
+          applyStateTo3D(st, true);
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+  </script>
+</body>
+</html>

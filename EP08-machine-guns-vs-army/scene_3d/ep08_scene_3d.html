@@ -1,0 +1,1781 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EP08《4 挺重机枪 vs 10000 古代大军》L2 3D 万人战场战术蓝图引擎</title>
+  <style>
+    @font-face {
+      font-family: "NotoSansSCBoldLocal";
+      src: url("/fonts/noto_bold.otf") format("opentype"), local("Noto Sans SC Bold"), local("Microsoft YaHei Bold");
+      font-weight: 700;
+      font-style: normal;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "BahnschriftLocal";
+      src: url("/fonts/bahnschrift.ttf") format("truetype"), local("Bahnschrift"), local("Segoe UI Bold");
+      font-weight: 700;
+      font-style: normal;
+      font-display: block;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0A111D;
+      font-family: "NotoSansSCBoldLocal", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      color: #f8fafc;
+    }
+    #canvas-host { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+    #hud-2d { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 10; }
+    #ui-controls {
+      position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+      background: rgba(7, 13, 24, 0.86); border: 1.5px solid rgba(34, 211, 238, 0.55);
+      border-radius: 12px; backdrop-filter: blur(8px); z-index: 25; font-size: 13px;
+    }
+    #ui-controls button, #ui-controls select {
+      background: rgba(34, 211, 238, 0.14); color: #e0f2fe;
+      border: 1px solid rgba(34, 211, 238, 0.70); border-radius: 8px;
+      padding: 5px 10px; cursor: pointer; font-weight: 700; font-family: inherit;
+    }
+    #ui-controls input[type="range"] { width: 220px; accent-color: #22d3ee; }
+    body.capture-mode #ui-controls { display: none !important; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../../shared/three_blueprint/vendor/three/build/three.module.js",
+      "three/addons/": "../../shared/three_blueprint/vendor/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="canvas-host"></div>
+  <canvas id="hud-2d" width="2560" height="1440"></canvas>
+
+  <div id="ui-controls">
+    <select id="sel-scenario">
+      <option value="A1_SYNC_OVERHEAT">A1 同步过热</option>
+      <option value="A2_STAGGER_CROSSFIRE">A2 交错火网</option>
+      <option value="A3_MAXIM_WATERCOOLED">A3 水冷马克沁</option>
+      <option value="B1_MORALE_OPEN">B1 恐惧传染波</option>
+      <option value="B2_CANYON_30M">B2 30m 峡谷</option>
+      <option value="C1_CAVALRY_AIRCOOLED">C1 骑兵 vs 气冷</option>
+      <option value="C1_CAVALRY_MAXIM">C1 骑兵 vs 马克沁</option>
+      <option value="C2_NIGHT_SMOKE_ARROWS">C2 夜雾散兵箭雨</option>
+    </select>
+    <select id="sel-cam">
+      <option value="overview_45">45° 战术全景</option>
+      <option value="ots_gun2">2 号机枪过肩近景 (OTS)</option>
+      <option value="low_barrel_20">20° 贴枪管低机位</option>
+      <option value="flank_32">32° 侧后跟拍</option>
+      <option value="high_depth_40">40° 仰角纵深</option>
+    </select>
+    <button id="btn-play">暂停</button>
+    <button id="btn-lang">中 / EN</button>
+    <input id="slider-time" type="range" min="0" max="132" step="0.1" value="0" />
+    <span id="lbl-time">0.0s</span>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+    import {
+      Blueprint3DCore,
+      PALETTE,
+      clamp,
+      createBlueprintHuman,
+      getSharedSparkDotTexture,
+      lerp,
+      mulberry32,
+      smoothstep,
+    } from '../../shared/three_blueprint/blueprint_3d_core.js';
+    import { Ep08HudOverlay2D, getEp08HudStaticTexts } from './ep08_hud_2d.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const CAPTURE_MODE = params.get('mode') === 'capture' || params.get('capture') === '1';
+    const INIT_LANG = params.get('lang') === 'en' ? 'en' : 'zh';
+    const CACHE_BASE = params.get('cache') || '/ep08_3d_cache';
+    const TARGET_W = Number(params.get('w')) || (CAPTURE_MODE ? 2560 : window.innerWidth);
+    const TARGET_H = Number(params.get('h')) || (CAPTURE_MODE ? 1440 : window.innerHeight);
+
+    if (CAPTURE_MODE) document.body.classList.add('capture-mode');
+    try { await document.fonts.ready; } catch (_) {}
+
+    // =========================================================================
+    // 1. 加载 Manifest 元数据（各场景二进制帧按需懒加载并缓存，内存 < 90MB）
+    // =========================================================================
+    const MANIFEST = window.__EMBEDDED_MANIFEST__ || await fetch(`${CACHE_BASE}/ep08_3d_manifest.json`).then(r => {
+      if (!r.ok) throw new Error(`加载清单失败: ${r.status}`);
+      return r.json();
+    });
+    const N_AGENTS = MANIFEST.n_agents; // 10000
+    const OFF_X = MANIFEST.pos_cm_offset[0];
+    const OFF_Y = MANIFEST.pos_cm_offset[1];
+
+    const _binCache = new Map();
+    async function loadScenarioBinary(scName) {
+      if (_binCache.has(scName)) return _binCache.get(scName);
+      const scMeta = MANIFEST.scenarios[scName];
+      const buf = await fetch(`${CACHE_BASE}/${scMeta.bin_file}`).then(r => {
+        if (!r.ok) throw new Error(`加载二进制轨迹失败: ${scMeta.bin_file}`);
+        return r.arrayBuffer();
+      });
+      const F = scMeta.n_frames;
+      const posBytes = F * N_AGENTS * 2 * 2;
+      const stateBytes = F * N_AGENTS;
+      const posCm = new Int16Array(buf, 0, F * N_AGENTS * 2);
+      const states = new Uint8Array(buf, posBytes, F * N_AGENTS);
+      const unitType = new Uint8Array(buf, posBytes + stateBytes, N_AGENTS);
+
+      // 预索引每类兵种的原始智能体 ID，彻底避免逐帧分支
+      const infIds = [];
+      const cavIds = [];
+      const archIds = [];
+      for (let i = 0; i < N_AGENTS; i++) {
+        if (unitType[i] === 1) cavIds.push(i);
+        else if (unitType[i] === 2) archIds.push(i);
+        else infIds.push(i);
+      }
+      const parsed = {
+        meta: scMeta,
+        posCm,
+        states,
+        unitType,
+        infIds: new Int32Array(infIds),
+        cavIds: new Int32Array(cavIds),
+        archIds: new Int32Array(archIds),
+      };
+      _binCache.set(scName, parsed);
+      return parsed;
+    }
+
+    // =========================================================================
+    // 2. 初始化深海暗黑光学底座（严格对齐 #0A111D 与校准 UnrealBloomPass）
+    // =========================================================================
+    const core = new Blueprint3DCore(document.getElementById('canvas-host'), {
+      width: TARGET_W,
+      height: TARGET_H,
+      captureMode: CAPTURE_MODE,
+    });
+    core.scene.background = new THREE.Color(0x0A111D);
+    core.scene.fog = new THREE.FogExp2(0x0A111D, 0.00145);
+    core.camera.fov = 44;
+    core.camera.near = 0.25;
+    core.camera.far = 1100;
+    core.camera.updateProjectionMatrix();
+    core.bloomPass.threshold = 0.72;
+    core.bloomPass.strength = 0.42;
+    core.bloomPass.radius = 0.35;
+
+    const hudCanvas = document.getElementById('hud-2d');
+    const hud = new Ep08HudOverlay2D(hudCanvas, { lang: INIT_LANG });
+    hud.resize(TARGET_W, TARGET_H);
+
+    // =========================================================================
+    // 3. 构建暗黑战术蓝图战场地面 + 距离刻度标线 + B2 30m 阶梯峡谷崖壁
+    // =========================================================================
+    function buildGroundPlane() {
+      const c = document.createElement('canvas');
+      c.width = 1024;
+      c.height = 1024;
+      const g = c.getContext('2d');
+      g.fillStyle = '#0A111D';
+      g.fillRect(0, 0, 1024, 1024);
+      // 细密 5m 战术网格
+      g.strokeStyle = 'rgba(26, 48, 76, 0.52)';
+      g.lineWidth = 1.2;
+      for (let k = 0; k <= 1024; k += 32) {
+        g.beginPath(); g.moveTo(k, 0); g.lineTo(k, 1024); g.stroke();
+        g.beginPath(); g.moveTo(0, k); g.lineTo(1024, k); g.stroke();
+      }
+      // 主网格 40m 亮线
+      g.strokeStyle = 'rgba(34, 140, 185, 0.34)';
+      g.lineWidth = 2.0;
+      for (let k = 0; k <= 1024; k += 256) {
+        g.beginPath(); g.moveTo(k, 0); g.lineTo(k, 1024); g.stroke();
+        g.beginPath(); g.moveTo(0, k); g.lineTo(1024, k); g.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(8, 12);
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(520, 760),
+        new THREE.MeshStandardMaterial({
+          map: tex,
+          color: 0xffffff,
+          roughness: 0.92,
+          metalness: 0.08,
+        })
+      );
+      ground.rotation.x = -Math.PI * 0.5;
+      ground.position.set(0, 0, 260);
+      core.scene.add(ground);
+
+      // 关键防线与距离标线 (Z=20m 防线, Z=120m 百米冲刺线, Z=220m, Z=320m, Z=420m 起始线)
+      const lineMarks = [
+        { z: 20, col: 0x22D3EE, op: 0.85 },
+        { z: 120, col: 0xFACC15, op: 0.42 },
+        { z: 220, col: 0x38BDF8, op: 0.30 },
+        { z: 320, col: 0x38BDF8, op: 0.25 },
+        { z: 420, col: 0x38BDF8, op: 0.32 },
+      ];
+      for (const lm of lineMarks) {
+        const geo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(-124, 0.06, lm.z),
+          new THREE.Vector3(+124, 0.06, lm.z),
+        ]);
+        const line = new THREE.Line(
+          geo,
+          new THREE.LineBasicMaterial({ color: lm.col, transparent: true, opacity: lm.op })
+        );
+        core.scene.add(line);
+      }
+    }
+    buildGroundPlane();
+
+    // B2 30m 宽暗黑阶梯峡谷崖壁（严格注册 registerProximityFadeObject 防穿镜！）
+    const canyonGroup = new THREE.Group();
+    canyonGroup.visible = false;
+    core.scene.add(canyonGroup);
+    {
+      const cliffMat = new THREE.MeshStandardMaterial({
+        color: 0x0F2038,
+        emissive: 0x081B32,
+        emissiveIntensity: 0.72,
+        roughness: 0.85,
+        metalness: 0.16,
+        transparent: true,
+        opacity: 0.94,
+      });
+      const cliffEdgeMat = new THREE.LineBasicMaterial({
+        color: new THREE.Color(0.18, 0.88, 1.15),
+        transparent: true,
+        opacity: 0.88,
+      });
+      // 按 40m 分段建造阶梯状崖壁并逐段注册防穿镜淡出
+      for (const side of [-1, 1]) {
+        for (let zc = 20; zc <= 520; zc += 40) {
+          const seg = new THREE.Group();
+          const tiers = [
+            { dx: 18, h: 10, w: 12 },
+            { dx: 29, h: 22, w: 18 },
+            { dx: 48, h: 36, w: 28 },
+          ];
+          for (const t of tiers) {
+            const box = new THREE.BoxGeometry(t.w, t.h, 39.2);
+            const m = new THREE.Mesh(box, cliffMat);
+            m.position.set(side * (15.0 + t.dx * 0.5 + t.w * 0.32), t.h * 0.5, zc);
+            m.add(new THREE.LineSegments(new THREE.EdgesGeometry(box, 20), cliffEdgeMat));
+            seg.add(m);
+          }
+          canyonGroup.add(seg);
+          core.registerProximityFadeObject(
+            seg,
+            new THREE.Vector3(side * 22.0, 6.0, zc),
+            { fadeStart: 22.0, fadeEnd: 10.0, rayClearRadius: 6.5 }
+          );
+        }
+      }
+    }
+
+    // C2 60m 夜雾清晰边界环 + 3D 发光金色抛物线箭雨系统
+    const fogRingGroup = new THREE.Group();
+    fogRingGroup.visible = false;
+    core.scene.add(fogRingGroup);
+    {
+      // 沿 y = 20m 阵地外扩 60m 的亮青/琥珀视野边界弧与环形脉冲圈
+      const pts = [];
+      for (let i = 0; i <= 96; i++) {
+        const ang = -Math.PI * 0.5 + (i / 96) * Math.PI;
+        pts.push(new THREE.Vector3(Math.sin(ang) * 118, 0.14, 20 + Math.cos(ang) * 60));
+      }
+      const arcGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      fogRingGroup.add(new THREE.Line(
+        arcGeo,
+        new THREE.LineBasicMaterial({ color: new THREE.Color(0.25, 1.35, 1.55), transparent: true, opacity: 0.92 })
+      ));
+      // 4 个 60m 机枪视野半圆叠加指示（高对比亮青光环，清晰标定夜雾直瞄 60m 边界）
+      for (const gx of [-67.5, -22.5, 22.5, 67.5]) {
+        const rGeo = new THREE.RingGeometry(58.5, 60.5, 64, 1, 0, Math.PI);
+        rGeo.rotateX(-Math.PI * 0.5);
+        rGeo.rotateY(Math.PI);
+        const rm = new THREE.Mesh(
+          rGeo,
+          new THREE.MeshBasicMaterial({
+            color: new THREE.Color(0.24, 1.35, 1.65),
+            transparent: true,
+            opacity: 0.72,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        rm.position.set(gx, 0.14, 20);
+        fogRingGroup.add(rm);
+      }
+    }
+
+    // C2 3D 发光金色抛物线箭雨（360 支动态飞行长尾光箭 + 弧线尾迹）
+    const N_ARROWS = 360;
+    const arrowGroup = new THREE.Group();
+    arrowGroup.visible = false;
+    core.scene.add(arrowGroup);
+    const arrowSeeds = [];
+    {
+      const rng = mulberry32(80142026);
+      const mgXs = [-67.5, -22.5, 22.5, 67.5];
+      for (let i = 0; i < N_ARROWS; i++) {
+        const tgtG = i % 4;
+        arrowSeeds.push({
+          sx: (rng() - 0.5) * 210,
+          sz: 162 + rng() * 36,
+          tx: mgXs[tgtG] + (rng() - 0.5) * 18,
+          tz: 20 + (rng() - 0.5) * 14,
+          apexY: 42 + rng() * 26,
+          phase: rng(),
+          period: 2.2 + rng() * 0.9,
+        });
+      }
+    }
+    // 用单次 LineSegments 批量画 360 支带 8m 发光尾迹的金色抛物线箭矢（极速！）
+    const arrowPositions = new Float32Array(N_ARROWS * 2 * 3);
+    const arrowGeo = new THREE.BufferGeometry();
+    arrowGeo.setAttribute('position', new THREE.BufferAttribute(arrowPositions, 3));
+    const arrowLines = new THREE.LineSegments(
+      arrowGeo,
+      new THREE.LineBasicMaterial({
+        color: new THREE.Color(1.85, 1.48, 0.22), // 耀眼金色 HDR，在 Bloom 下闪耀！
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    arrowGroup.add(arrowLines);
+
+    // 额外在箭雨弧线上叠加稀疏静态参考抛物线轨迹（展现 45° 越坡曲射弹道）
+    const arcGuidePts = [];
+    for (let k = 0; k < 24; k++) {
+      const a = arrowSeeds[k * 13];
+      for (let s = 0; s < 16; s++) {
+        const u0 = s / 16, u1 = (s + 1) / 16;
+        const x0 = lerp(a.sx, a.tx, u0), z0 = lerp(a.sz, a.tz, u0), y0 = 1.6 + 4 * a.apexY * u0 * (1 - u0);
+        const x1 = lerp(a.sx, a.tx, u1), z1 = lerp(a.sz, a.tz, u1), y1 = 1.6 + 4 * a.apexY * u1 * (1 - u1);
+        arcGuidePts.push(x0, y0, z0, x1, y1, z1);
+      }
+    }
+    const arcGuideGeo = new THREE.BufferGeometry();
+    arcGuideGeo.setAttribute('position', new THREE.Float32BufferAttribute(arcGuidePts, 3));
+    arrowGroup.add(new THREE.LineSegments(
+      arcGuideGeo,
+      new THREE.LineBasicMaterial({
+        color: new THREE.Color(1.15, 0.85, 0.14),
+        transparent: true,
+        opacity: 0.24,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    ));
+
+    function updateArrowRain(tSim, active) {
+      arrowGroup.visible = active && tSim >= 15.0;
+      if (!arrowGroup.visible) return;
+      const arr = arrowGeo.attributes.position.array;
+      for (let i = 0; i < N_ARROWS; i++) {
+        const a = arrowSeeds[i];
+        const uHead = ((tSim / a.period) + a.phase) % 1.0;
+        const uTail = Math.max(0.0, uHead - 0.085);
+        const hx = lerp(a.sx, a.tx, uHead);
+        const hz = lerp(a.sz, a.tz, uHead);
+        const hy = 1.4 + 4.0 * a.apexY * uHead * (1.0 - uHead);
+        const tx = lerp(a.sx, a.tx, uTail);
+        const tz = lerp(a.sz, a.tz, uTail);
+        const ty = 1.4 + 4.0 * a.apexY * uTail * (1.0 - uTail);
+        const off = i * 6;
+        arr[off] = tx; arr[off + 1] = ty; arr[off + 2] = tz;
+        arr[off + 3] = hx; arr[off + 4] = hy; arr[off + 5] = hz;
+      }
+      arrowGeo.attributes.position.needsUpdate = true;
+    }
+
+    // =========================================================================
+    // 4. 万人同屏高性能 InstancedMesh（步兵盾矛 / 重骑兵战马长枪 / 弓箭手长弓）
+    // =========================================================================
+    function buildInfantryGeometry() {
+      const parts = [];
+      // 身体剪影
+      const body = new THREE.CylinderGeometry(0.24, 0.30, 1.35, 6);
+      body.translate(0, 0.72, 0);
+      parts.push(body);
+      // 头部
+      const head = new THREE.SphereGeometry(0.20, 6, 5);
+      head.translate(0, 1.56, 0);
+      parts.push(head);
+      // 古代方盾（立于冲锋前侧 -Z）
+      const shield = new THREE.BoxGeometry(0.62, 0.92, 0.10);
+      shield.translate(-0.24, 0.85, -0.32);
+      parts.push(shield);
+      // 前指长矛
+      const spear = new THREE.CylinderGeometry(0.035, 0.035, 2.35, 4);
+      spear.rotateX(-0.55);
+      spear.translate(0.24, 1.25, -0.58);
+      parts.push(spear);
+      return mergeGeometries(parts.map(g => g.toNonIndexed()), false);
+    }
+
+    function buildCavalryGeometry() {
+      const parts = [];
+      // 战马躯干
+      const horseBody = new THREE.BoxGeometry(0.76, 0.72, 2.15);
+      horseBody.translate(0, 1.18, 0);
+      parts.push(horseBody);
+      // 战马颈头
+      const neck = new THREE.BoxGeometry(0.42, 0.86, 0.56);
+      neck.rotateX(0.42);
+      neck.translate(0, 1.72, -1.05);
+      parts.push(neck);
+      // 四蹄简模
+      for (const [lx, lz] of [[-0.28, -0.78], [0.28, -0.78], [-0.28, 0.78], [0.28, 0.78]]) {
+        const leg = new THREE.BoxGeometry(0.16, 0.95, 0.18);
+        leg.translate(lx, 0.48, lz);
+        parts.push(leg);
+      }
+      // 马上重甲骑士
+      const rider = new THREE.CylinderGeometry(0.26, 0.32, 1.05, 6);
+      rider.translate(0, 2.02, 0.08);
+      parts.push(rider);
+      const rHead = new THREE.SphereGeometry(0.21, 6, 5);
+      rHead.translate(0, 2.68, 0.08);
+      parts.push(rHead);
+      // 3.4m 冲锋重骑枪
+      const lance = new THREE.CylinderGeometry(0.04, 0.06, 3.4, 4);
+      lance.rotateX(-Math.PI * 0.44);
+      lance.translate(0.36, 1.95, -1.55);
+      parts.push(lance);
+      return mergeGeometries(parts.map(g => g.toNonIndexed()), false);
+    }
+
+    function buildArcherGeometry() {
+      const parts = [];
+      const body = new THREE.CylinderGeometry(0.22, 0.28, 1.32, 6);
+      body.translate(0, 0.70, 0);
+      parts.push(body);
+      const head = new THREE.SphereGeometry(0.19, 6, 5);
+      head.translate(0, 1.54, 0);
+      parts.push(head);
+      // 45° 仰角举弓剪影
+      const bow = new THREE.TorusGeometry(0.55, 0.045, 4, 8, Math.PI);
+      bow.rotateY(Math.PI * 0.5);
+      bow.rotateX(-0.65);
+      bow.translate(0, 1.48, -0.35);
+      parts.push(bow);
+      return mergeGeometries(parts.map(g => g.toNonIndexed()), false);
+    }
+
+    // 改用自发光战术全息材质（MeshBasicMaterial），确保 45° 远景与浓雾中冷青/柠檬金/警示猩红极其锐利透亮！
+    const instMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+    });
+    const infInst = new THREE.InstancedMesh(buildInfantryGeometry(), instMat, 10000);
+    const cavInst = new THREE.InstancedMesh(buildCavalryGeometry(), instMat, 2500);
+    const archInst = new THREE.InstancedMesh(buildArcherGeometry(), instMat, 2000);
+    infInst.frustumCulled = false;
+    cavInst.frustumCulled = false;
+    archInst.frustumCulled = false;
+    infInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    cavInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    archInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    core.scene.add(infInst, cavInst, archInst);
+
+    // 4 种高对比战术状态色（严控亮度防止密集人潮在 Bloom 下爆白或糊成黄白雾；v4 提亮贴地障碍带使倒地堆积清晰可辨）
+    const COL_CHARGE = new THREE.Color(0.10, 0.64, 0.78);      // #22D3EE 锐利冷青
+    const COL_CAV_CHARGE = new THREE.Color(0.16, 0.70, 0.86);  // 重骑兵清晰冰青（绝不爆白成死白楔块）
+    const COL_ARCH_CHARGE = new THREE.Color(0.78, 0.60, 0.10); // 弓箭手沉稳金黄
+    const COL_SUPPRESSED = new THREE.Color(0.72, 0.55, 0.05);  // #EAB308 沉稳锐利柠檬金（下调 18%+ 防糊雾）
+    const COL_FLEE = new THREE.Color(0.94, 0.16, 0.32);        // #F43F5E 高饱和警示猩红（恐惧波鲜明不发白）
+    const COL_DOWN = new THREE.Color(0.21, 0.31, 0.43);        // #354F6E 清晰可见贴地钢蓝障碍带（零血腥，清晰兑现高阻堆积且严控亮度<=34）
+
+    const _mat4 = new THREE.Matrix4();
+    const _pos = new THREE.Vector3();
+    const _quat = new THREE.Quaternion();
+    const _scale = new THREE.Vector3();
+    const _qCharge = new THREE.Quaternion(); // 面向 -Z 冲向机枪阵地
+    const _qFlee = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    const _qDown = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI * 0.48, 0.3, 0));
+
+    // =========================================================================
+    // 5. 4 个重机枪精模阵地（8 名 createBlueprintHuman 正/副射手 + 枪管热力学变色 Shader
+    //    + 水冷马克沁水套/蒸汽流 + ±30° 盲区猩红扇面 + 立体曳光弹道束）
+    // =========================================================================
+    const BARREL_HEAT_VERT = `
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mv.xyz;
+        vNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mv;
+      }
+    `;
+    const BARREL_HEAT_FRAG = `
+      uniform float uHeat; // 0.0 (20C) -> 1.0 (500C+)
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vec3 N = normalize(vNormal);
+        vec3 V = normalize(vViewPos);
+        float rim = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.0);
+        vec3 cCold = vec3(0.10, 0.85, 1.05);   // #22D3EE 冷青
+        vec3 cWarm = vec3(1.45, 0.56, 0.14);   // #FB923C 焦橙
+        vec3 cHot  = vec3(2.25, 0.18, 0.34);   // #F43F5E 刺眼猩红 HDR
+        vec3 base = uHeat < 0.55
+          ? mix(cCold, cWarm, uHeat / 0.55)
+          : mix(cWarm, cHot, (uHeat - 0.55) / 0.45);
+        vec3 col = base * (0.65 + 0.65 * rim + 0.55 * uHeat);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    const mgUnits = [];
+    const sparkTex = getSharedSparkDotTexture();
+
+    // 专用水冷马克沁柔和冷白半透明蒸汽贴图（彻底杜绝复用橙色火花贴图导致橙球伪影！）
+    function createSoftWhiteSteamTexture() {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const g = c.getContext('2d');
+      const rg = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+      rg.addColorStop(0.0, 'rgba(225, 246, 255, 0.72)');
+      rg.addColorStop(0.42, 'rgba(186, 230, 253, 0.36)');
+      rg.addColorStop(0.75, 'rgba(148, 198, 232, 0.12)');
+      rg.addColorStop(1.0, 'rgba(120, 170, 210, 0.0)');
+      g.fillStyle = rg;
+      g.fillRect(0, 0, 64, 64);
+      return new THREE.CanvasTexture(c);
+    }
+    const steamTex = createSoftWhiteSteamTexture();
+    const tracerBoltGeo = new THREE.BoxGeometry(0.15, 0.09, 13.0);
+    const tracerBoltMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(1.12, 0.88, 0.26),
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    function buildMgEmplacement(index) {
+      const root = new THREE.Group();
+      core.scene.add(root);
+
+      // 阵地实体缩放容器（支持视距自适应战术缩放：近景 1.15~1.26x / 全景 2.6~3.25x，绝不注册近距误隐！）
+      const emplGroup = new THREE.Group();
+      root.add(emplGroup);
+
+      // 机枪实芯深海暗蓝材质（depthWrite: true 确保实芯遮挡清晰可辨，绝不透明糊穿）
+      const gunSolidMat = new THREE.MeshStandardMaterial({
+        color: 0x0E1F38,
+        emissive: 0x061529,
+        emissiveIntensity: 0.58,
+        roughness: 0.68,
+        metalness: 0.34,
+        transparent: false,
+        depthWrite: true,
+      });
+      const parapetMat = new THREE.MeshStandardMaterial({
+        color: 0x0C1A2F,
+        emissive: 0x051120,
+        emissiveIntensity: 0.50,
+        roughness: 0.82,
+        metalness: 0.18,
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: true,
+      });
+      const wireMat = new THREE.LineBasicMaterial({
+        color: new THREE.Color(0.133, 0.827, 0.933), // #22D3EE 高亮冷青硬边轮廓
+        transparent: true,
+        opacity: 0.95,
+      });
+      const parapetWireMat = new THREE.LineBasicMaterial({
+        color: new THREE.Color(0.14, 0.76, 0.92),
+        transparent: true,
+        opacity: 0.78,
+      });
+
+      // 工具：用精确两点起止圆柱构造落地斜撑杆，确保三脚架三脚尖 0 误差实打实落于 y = 0.0
+      function addStrut(parent, p0, p1, rTop, rBot, mat, edgeMat) {
+        const v0 = new THREE.Vector3(...p0);
+        const v1 = new THREE.Vector3(...p1);
+        const dir = new THREE.Vector3().subVectors(v1, v0);
+        const len = dir.length();
+        const geo = new THREE.CylinderGeometry(rTop, rBot, len, 8);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.copy(v0).addScaledVector(dir, 0.5);
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+        if (edgeMat) mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 22), edgeMat));
+        parent.add(mesh);
+        return mesh;
+      }
+
+      // 阵地底部发光战术光环（半径缩小 15% 至 1.48~1.64m，确保底端严格高于 y=83%，绝不擦边 y>=85% 字幕带！）
+      const baseRingMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.16, 0.92, 1.12),
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const baseRing = new THREE.Mesh(new THREE.RingGeometry(1.48, 1.64, 44), baseRingMat);
+      baseRing.rotation.x = -Math.PI * 0.5;
+      baseRing.position.set(0, 0.06, -0.18);
+      emplGroup.add(baseRing);
+
+      // 枪架与射手共同随动枢轴（以机匣中心垂直投影点为原点，位于地面 y=0，随 yawRad 同步转向，杜绝人枪错位！）
+      const crewPivot = new THREE.Group();
+      emplGroup.add(crewPivot);
+
+      // 低矮弧形前掩体光框（高度 0.54m <= 0.60m，严格前移至枪架正前方 >= 1.25m 处，实心弧墙无顶盖切面，与双人零穿模！）
+      {
+        const arcShape = new THREE.Shape();
+        const rIn = 1.28, rOut = 1.62;
+        const a0 = -Math.PI * 0.34, a1 = Math.PI * 0.34;
+        const segs = 14;
+        for (let i = 0; i <= segs; i++) {
+          const a = lerp(a0, a1, i / segs);
+          const x = Math.sin(a) * rOut;
+          const y = -Math.cos(a) * rOut;
+          if (i === 0) arcShape.moveTo(x, y); else arcShape.lineTo(x, y);
+        }
+        for (let i = segs; i >= 0; i--) {
+          const a = lerp(a0, a1, i / segs);
+          arcShape.lineTo(Math.sin(a) * rIn, -Math.cos(a) * rIn);
+        }
+        arcShape.closePath();
+        const parapetGeo = new THREE.ExtrudeGeometry(arcShape, { depth: 0.54, bevelEnabled: false });
+        // 将 XY 平面拉升后的弧墙放平到 XZ 地面（y = 0 -> 0.54m，-Y 自动映射为 +Z 枪口正前方，法线完全朝外！）
+        parapetGeo.rotateX(-Math.PI * 0.5);
+        parapetGeo.computeVertexNormals();
+        const parapet = new THREE.Mesh(parapetGeo, parapetMat);
+        parapet.position.set(0, 0.0, 0.15); // 内缘位于 z = +1.43m（距机枪中心 >= 1.25m，与主副射手绝对净空！）
+        parapet.add(new THREE.LineSegments(new THREE.EdgesGeometry(parapetGeo, 20), parapetWireMat));
+        crewPivot.add(parapet);
+      }
+
+      // 机枪武器随动组（挂载于 crewPivot，高度 y=0 基准，便于三脚架/雪橇实打实落于 y=0.0！）
+      const gunRig = new THREE.Group();
+      crewPivot.add(gunRig);
+
+      // 独立落地弹药箱（稳放机枪左侧地面 y=0.0，本地 x=+0.52m, z=-0.15m；Three.js +Z 前向时 +X 为机枪左侧！）
+      const ammoBoxGeo = new THREE.BoxGeometry(0.32, 0.34, 0.42);
+      const ammoBox = new THREE.Mesh(ammoBoxGeo, gunSolidMat);
+      ammoBox.position.set(0.52, 0.17, -0.15);
+      ammoBox.add(new THREE.LineSegments(new THREE.EdgesGeometry(ammoBoxGeo, 18), wireMat));
+      crewPivot.add(ammoBox);
+
+      // 发光金黄弹链：从落地弹药箱顶面 (+0.48, 0.34, -0.12) 平滑垂弧连入机枪左侧供弹口 (+0.14, 1.00, +0.06)
+      const beltMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.95, 0.78, 0.22),
+      });
+      const ammoBeltGroup = new THREE.Group();
+      {
+        const pStart = new THREE.Vector3(0.48, 0.34, -0.12);
+        const pMid = new THREE.Vector3(0.36, 0.76, -0.02);
+        const pEnd = new THREE.Vector3(0.14, 1.00, 0.06);
+        const curve = new THREE.QuadraticBezierCurve3(pStart, pMid, pEnd);
+        for (let i = 0; i < 14; i++) {
+          const u = i / 13;
+          const pt = curve.getPoint(u);
+          const tan = curve.getTangent(u);
+          const link = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.024, 0.092), beltMat);
+          link.position.copy(pt);
+          link.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), tan.normalize());
+          ammoBeltGroup.add(link);
+        }
+      }
+      crewPivot.add(ammoBeltGroup);
+
+      // --- 气冷高速重机枪套件 (M240B / MG3 基准，所有支脚实落 y=0.0) ---
+      const airGroup = new THREE.Group();
+      gunRig.add(airGroup);
+      // 标准宽间距三向斜撑三脚架（枢轴头 y=0.84 -> 1 根前腿落于 (0,0,+0.88) + 2 根后展双腿落于 (±0.62,0,-0.78)）
+      const hubAir = [0, 0.84, 0.05];
+      addStrut(airGroup, hubAir, [0, 0.02, 0.88], 0.028, 0.034, gunSolidMat, wireMat);
+      addStrut(airGroup, hubAir, [-0.62, 0.02, -0.76], 0.028, 0.034, gunSolidMat, wireMat);
+      addStrut(airGroup, hubAir, [0.62, 0.02, -0.76], 0.028, 0.034, gunSolidMat, wireMat);
+      // 后展横撑拉杆 + 三脚落地防滑底靴 (y=0.02)
+      addStrut(airGroup, [-0.42, 0.30, -0.48], [0.42, 0.30, -0.48], 0.018, 0.018, gunSolidMat, wireMat);
+      for (const [fx, fz] of [[0, 0.88], [-0.62, -0.76], [0.62, -0.76]]) {
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.16), gunSolidMat);
+        pad.position.set(fx, 0.02, fz);
+        pad.add(new THREE.LineSegments(new THREE.EdgesGeometry(pad.geometry, 18), wireMat));
+        airGroup.add(pad);
+      }
+      // 枢轴支架柱
+      addStrut(airGroup, [0, 0.82, 0.05], [0, 0.94, 0.05], 0.045, 0.055, gunSolidMat, wireMat);
+
+      // 气冷枪身（含微幅后坐力组）
+      const airBody = new THREE.Group();
+      airGroup.add(airBody);
+      // 矩形实芯机匣 (#0E1F38 + #22D3EE EdgesGeometry)
+      const recGeo = new THREE.BoxGeometry(0.24, 0.25, 1.04);
+      const rec = new THREE.Mesh(recGeo, gunSolidMat);
+      rec.position.set(0, 1.02, 0.04);
+      rec.add(new THREE.LineSegments(new THREE.EdgesGeometry(recGeo, 18), wireMat));
+      airBody.add(rec);
+      // 顶部受弹机盖 + 准星框
+      const coverGeo = new THREE.BoxGeometry(0.22, 0.07, 0.56);
+      const cover = new THREE.Mesh(coverGeo, gunSolidMat);
+      cover.position.set(0, 1.18, 0.02);
+      cover.add(new THREE.LineSegments(new THREE.EdgesGeometry(coverGeo, 18), wireMat));
+      airBody.add(cover);
+      // 后部枪尾框架 + 双握把（精确对齐主射手双手 z = -0.56, y = 0.98）
+      const stockGeo = new THREE.BoxGeometry(0.20, 0.16, 0.22);
+      const stock = new THREE.Mesh(stockGeo, gunSolidMat);
+      stock.position.set(0, 0.99, -0.54);
+      stock.add(new THREE.LineSegments(new THREE.EdgesGeometry(stockGeo, 18), wireMat));
+      airBody.add(stock);
+      for (const sx of [-0.14, 0.14]) {
+        const gripGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.22, 8);
+        const grip = new THREE.Mesh(gripGeo, gunSolidMat);
+        grip.position.set(sx, 0.98, -0.58);
+        grip.add(new THREE.LineSegments(new THREE.EdgesGeometry(gripGeo, 20), wireMat));
+        airBody.add(grip);
+      }
+      // 气冷散热护套 (z = +0.56 .. +1.28)
+      const shroudGeo = new THREE.CylinderGeometry(0.088, 0.092, 0.72, 12);
+      shroudGeo.rotateX(Math.PI * 0.5);
+      const shroud = new THREE.Mesh(shroudGeo, gunSolidMat);
+      shroud.position.set(0, 1.03, 0.92);
+      shroud.add(new THREE.LineSegments(new THREE.EdgesGeometry(shroudGeo, 20), wireMat));
+      airBody.add(shroud);
+      // 热力学变色长枪管 (ShaderMaterial, 前端端面位于 z = +2.02)
+      const barrelMat = new THREE.ShaderMaterial({
+        vertexShader: BARREL_HEAT_VERT,
+        fragmentShader: BARREL_HEAT_FRAG,
+        uniforms: { uHeat: { value: 0.0 } },
+      });
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.054, 1.48, 12), barrelMat);
+      barrel.rotation.x = Math.PI * 0.5;
+      barrel.position.set(0, 1.03, 1.28);
+      airBody.add(barrel);
+      // 显式气冷枪口锚点 muzzleTip（严格绑死枪管最前端端面中心！）
+      const airMuzzleTip = new THREE.Object3D();
+      airMuzzleTip.position.set(0, 1.03, 2.02);
+      airBody.add(airMuzzleTip);
+
+      // --- 水冷马克沁套件 (粗圆筒 4.0L 水套 + 低矮宽体 60kg 落地雪橇脚架 + 双侧抬把) ---
+      const waterGroup = new THREE.Group();
+      waterGroup.visible = false;
+      gunRig.add(waterGroup);
+      // 低矮宽体 60kg 雪橇脚架（实落 y = 0.0，左右两根纵橇 + 横梁 + 两侧供双人抬架握把 x=±0.62）
+      for (const sx of [-0.52, 0.52]) {
+        const railGeo = new THREE.BoxGeometry(0.14, 0.14, 1.56);
+        const rail = new THREE.Mesh(railGeo, gunSolidMat);
+        rail.position.set(sx, 0.07, -0.04);
+        rail.add(new THREE.LineSegments(new THREE.EdgesGeometry(railGeo, 18), wireMat));
+        waterGroup.add(rail);
+        // 两侧抬架手把（对齐双人抬架位置 x=±0.64）
+        addStrut(waterGroup, [sx * 1.18, 0.18, -0.45], [sx * 1.18, 0.18, 0.25], 0.022, 0.022, gunSolidMat, wireMat);
+      }
+      for (const bz of [-0.56, 0.42]) {
+        const beamGeo = new THREE.BoxGeometry(1.16, 0.12, 0.14);
+        const beam = new THREE.Mesh(beamGeo, gunSolidMat);
+        beam.position.set(0, 0.09, bz);
+        beam.add(new THREE.LineSegments(new THREE.EdgesGeometry(beamGeo, 18), wireMat));
+        waterGroup.add(beam);
+      }
+      // 重型底座托架斜撑
+      addStrut(waterGroup, [-0.46, 0.14, -0.35], [0, 0.88, 0.04], 0.042, 0.052, gunSolidMat, wireMat);
+      addStrut(waterGroup, [0.46, 0.14, -0.35], [0, 0.88, 0.04], 0.042, 0.052, gunSolidMat, wireMat);
+      addStrut(waterGroup, [0, 0.14, 0.44], [0, 0.88, 0.08], 0.044, 0.054, gunSolidMat, wireMat);
+
+      const waterBody = new THREE.Group();
+      waterGroup.add(waterBody);
+      // 马克沁实芯机匣 + 后部双铲形握把
+      const wRecGeo = new THREE.BoxGeometry(0.28, 0.30, 0.86);
+      const wRec = new THREE.Mesh(wRecGeo, gunSolidMat);
+      wRec.position.set(0, 1.03, -0.06);
+      wRec.add(new THREE.LineSegments(new THREE.EdgesGeometry(wRecGeo, 18), wireMat));
+      waterBody.add(wRec);
+      for (const sx of [-0.14, 0.14]) {
+        const spadeGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.24, 8);
+        const spade = new THREE.Mesh(spadeGeo, gunSolidMat);
+        spade.position.set(sx, 0.99, -0.56);
+        spade.add(new THREE.LineSegments(new THREE.EdgesGeometry(spadeGeo, 20), wireMat));
+        waterBody.add(spade);
+      }
+      // 粗圆筒 4.0L 水套骨架 (z = +0.36 .. +1.76)
+      const jacketGeo = new THREE.CylinderGeometry(0.175, 0.175, 1.40, 16);
+      jacketGeo.rotateX(Math.PI * 0.5);
+      const jacketMat = new THREE.MeshStandardMaterial({
+        color: 0x0F253E,
+        emissive: 0x08223C,
+        emissiveIntensity: 0.68,
+        roughness: 0.50,
+        metalness: 0.36,
+        depthWrite: true,
+      });
+      const jacket = new THREE.Mesh(jacketGeo, jacketMat);
+      jacket.position.set(0, 1.05, 1.06);
+      jacket.add(new THREE.LineSegments(new THREE.EdgesGeometry(jacketGeo, 20), wireMat));
+      waterBody.add(jacket);
+      // 枪口制退套 + 显式马克沁枪口锚点 muzzleTip (z = +1.86)
+      const wMuzzleGeo = new THREE.CylinderGeometry(0.055, 0.065, 0.18, 10);
+      wMuzzleGeo.rotateX(Math.PI * 0.5);
+      const wMuzzleMesh = new THREE.Mesh(wMuzzleGeo, gunSolidMat);
+      wMuzzleMesh.position.set(0, 1.05, 1.80);
+      waterBody.add(wMuzzleMesh);
+      const waterMuzzleTip = new THREE.Object3D();
+      waterMuzzleTip.position.set(0, 1.05, 1.88);
+      waterBody.add(waterMuzzleTip);
+      // 马克沁前部小钢防盾 (位于枪身前侧，绝不遮挡后方射手)
+      const shieldGeo = new THREE.BoxGeometry(0.74, 0.58, 0.05);
+      const shield = new THREE.Mesh(shieldGeo, gunSolidMat);
+      shield.position.set(0, 1.14, 0.62);
+      shield.add(new THREE.LineSegments(new THREE.EdgesGeometry(shieldGeo, 18), wireMat));
+      waterBody.add(shield);
+
+      // 枪口焰锥（挂在世界 scene 上，每帧由 muzzleTip.getWorldPosition() 硬绑定枪口端面中心，绝不偏移/悬空！）
+      const muzzleFlashGeo = new THREE.ConeGeometry(0.11, 0.68, 6);
+      muzzleFlashGeo.rotateX(Math.PI * 0.5);
+      muzzleFlashGeo.translate(0, 0, 0.34); // 底端精确对齐枪口 (0,0,0)，锥尖沿 +Z 射出
+      const muzzleFlash = new THREE.Mesh(
+        muzzleFlashGeo,
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(1.06, 0.80, 0.22),
+          transparent: true,
+          opacity: 0.74,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      muzzleFlash.visible = false;
+      core.scene.add(muzzleFlash);
+
+      // 备用枪管（平时平放于弹药箱旁地面 y=0.05m 且低对比暗青不抢镜；仅 swap_rem > 0 时移至副射手前手水平托举，绝不穿模！）
+      const spareBarrelGeo = new THREE.CylinderGeometry(0.042, 0.050, 1.32, 10);
+      spareBarrelGeo.rotateX(Math.PI * 0.5);
+      const spareBarrelMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.16, 0.78, 0.96),
+      });
+      const spareBarrel = new THREE.Mesh(spareBarrelGeo, spareBarrelMat);
+      spareBarrel.position.set(0.98, 0.05, 0.42);
+      crewPivot.add(spareBarrel);
+
+      // 过热 / 换管 / 失能高亮警示环（悬于机枪上方，收敛亮度不爆白）
+      const alertRingMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(1.22, 0.24, 0.32),
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const alertRing = new THREE.Mesh(new THREE.RingGeometry(1.36, 1.70, 36), alertRingMat);
+      alertRing.rotation.x = -Math.PI * 0.5;
+      alertRing.position.set(0, 2.30, 0);
+      alertRing.visible = false;
+      emplGroup.add(alertRing);
+
+      // 过热高温火花微粒 & 水冷沸腾细腻冷白蒸汽粒子
+      const N_PT = 52;
+      const sparkPos = new Float32Array(N_PT * 3);
+      const sparkGeo = new THREE.BufferGeometry();
+      sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+      const hotSparks = new THREE.Points(
+        sparkGeo,
+        new THREE.PointsMaterial({
+          map: sparkTex,
+          color: new THREE.Color(1.28, 0.54, 0.16),
+          size: 0.24,
+          transparent: true,
+          opacity: 0.85,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      hotSparks.visible = false;
+      emplGroup.add(hotSparks);
+
+      const steamPos = new Float32Array(N_PT * 3);
+      const steamGeo = new THREE.BufferGeometry();
+      steamGeo.setAttribute('position', new THREE.BufferAttribute(steamPos, 3));
+      const steamMat = new THREE.PointsMaterial({
+        map: steamTex,
+        color: new THREE.Color(0.84, 0.94, 1.00),
+        size: 1.05,
+        transparent: true,
+        opacity: 0.28,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+      });
+      const steamPlume = new THREE.Points(steamGeo, steamMat);
+      steamPlume.visible = false;
+      emplGroup.add(steamPlume);
+
+      // 立体交叉火力扇面（地面半透明平铺，严格指向 +Z 枪口前方射界，绝不反指后方！）
+      const fanGeo = new THREE.CircleGeometry(265, 28, -Math.PI * 0.5 - 0.12, 0.24);
+      fanGeo.rotateX(-Math.PI * 0.5);
+      const fanMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.14, 0.72, 0.92),
+        transparent: true,
+        opacity: 0.14,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const fireFan = new THREE.Mesh(fanGeo, fanMat);
+      fireFan.position.set(0, 0.08, 0);
+      root.add(fireFan);
+
+      // C1 马克沁 ±30° 射界盲区告警扇面（严格平铺贴地 y=0.08m，仅两翼外枪单层透明 0.22，严禁垂直锥/叠加爆白！）
+      const blindGroup = new THREE.Group();
+      blindGroup.visible = false;
+      if (index === 0 || index === 3) {
+        const blindMat = new THREE.MeshBasicMaterial({
+          color: 0xE11D48,
+          transparent: true,
+          opacity: 0.22,
+          side: THREE.DoubleSide,
+          blending: THREE.NormalBlending,
+          depthWrite: false,
+        });
+        const startAng = index === 3 ? (Math.PI * 0.5 - 1.38) : (Math.PI * 0.5 + 0.52);
+        const bg = new THREE.CircleGeometry(175, 24, startAng, 0.86);
+        bg.rotateX(-Math.PI * 0.5);
+        const bm = new THREE.Mesh(bg, blindMat);
+        bm.position.y = 0.08;
+        blindGroup.add(bm);
+        const edgePts = [
+          new THREE.Vector3(0, 0.11, 0),
+          new THREE.Vector3(Math.cos(startAng) * 175, 0.11, Math.sin(startAng) * 175),
+          new THREE.Vector3(0, 0.11, 0),
+          new THREE.Vector3(Math.cos(startAng + 0.86) * 175, 0.11, Math.sin(startAng + 0.86) * 175),
+        ];
+        const edgeGeo = new THREE.BufferGeometry().setFromPoints(edgePts);
+        blindGroup.add(new THREE.LineSegments(
+          edgeGeo,
+          new THREE.LineBasicMaterial({ color: 0xF43F5E, transparent: true, opacity: 0.72 })
+        ));
+      }
+      root.add(blindGroup);
+
+      // 3D 实体高亮金青曳光弹道束（起点严格由 muzzleTip.getWorldPosition() 硬绑定，沿枪管轴线射出！）
+      const N_TRACERS = 16;
+      const gunTracerMat = tracerBoltMat.clone();
+      const tracerInst = new THREE.InstancedMesh(tracerBoltGeo, gunTracerMat, N_TRACERS);
+      tracerInst.frustumCulled = false;
+      tracerInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      core.scene.add(tracerInst);
+
+      // 正射手 + 副射手（挂载于 crewPivot，随机枪同步旋转，永不近距淡出！）
+      const gunner = createBlueprintHuman({ role: 'hero' });
+      const loader = createBlueprintHuman({ role: 'hero' });
+      crewPivot.add(gunner.root, loader.root);
+
+      return {
+        index,
+        root,
+        emplGroup,
+        baseRing,
+        baseRingMat,
+        crewPivot,
+        airGroup,
+        airBody,
+        airMuzzleTip,
+        waterGroup,
+        waterBody,
+        waterMuzzleTip,
+        barrelMat,
+        jacketMat,
+        muzzleFlash,
+        spareBarrel,
+        spareBarrelMat,
+        alertRing,
+        alertRingMat,
+        hotSparks,
+        sparkGeo,
+        steamPlume,
+        steamMat,
+        steamGeo,
+        fireFan,
+        fanMat,
+        blindGroup,
+        tracerInst,
+        gunTracerMat,
+        gunner,
+        loader,
+      };
+    }
+
+    for (let g = 0; g < 4; g++) mgUnits.push(buildMgEmplacement(g));
+
+    // v4 弹幕前锋受击微闪火花粒子（4 挺机枪 × 12 颗 = 48 颗，无 GC 分配，克制亮度防 Bloom 爆白）
+    const N_IMPACT = 48;
+    const impactPos = new Float32Array(N_IMPACT * 3);
+    const impactGeo = new THREE.BufferGeometry();
+    impactGeo.setAttribute('position', new THREE.BufferAttribute(impactPos, 3));
+    const impactSparks = new THREE.Points(
+      impactGeo,
+      new THREE.PointsMaterial({
+        map: sparkTex,
+        color: new THREE.Color(1.25, 0.92, 0.30),
+        size: 1.05,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    core.scene.add(impactSparks);
+
+    // v4 C1 重骑兵冲锋低空轻尘微粒（120 颗柔和青灰尘雾，赋予高速铁骑冲锋实感且不拉高全局亮度）
+    const N_CAV_DUST = 120;
+    const cavDustPos = new Float32Array(N_CAV_DUST * 3);
+    const cavDustGeo = new THREE.BufferGeometry();
+    cavDustGeo.setAttribute('position', new THREE.BufferAttribute(cavDustPos, 3));
+    const cavDustPoints = new THREE.Points(
+      cavDustGeo,
+      new THREE.PointsMaterial({
+        map: steamTex,
+        color: new THREE.Color(0.45, 0.66, 0.80),
+        size: 2.6,
+        transparent: true,
+        opacity: 0.17,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+      })
+    );
+    cavDustPoints.visible = false;
+    core.scene.add(cavDustPoints);
+
+    // 近景前锋精细人形代理（仅 6 名，供 20° 低机位贴脸冲锋特写增强质感）
+    const closeupSoldiers = [];
+    for (let k = 0; k < 6; k++) {
+      const h = createBlueprintHuman({ role: 'hero' });
+      h.root.visible = false;
+      core.scene.add(h.root);
+      closeupSoldiers.push(h);
+    }
+
+    // =========================================================================
+    // 6. 4 种电影级 3D 运镜机位（确保低机位留足 +18% 呼吸边距，绝不穿镜）
+    // =========================================================================
+    function computeCameraPose(scName, tSim, camPreset, mgPos, minDist, matrixMode) {
+      if (matrixMode) {
+        // 第三幕结尾矩阵墙背后：3D 战场缓慢优雅环绕（零静止帧！）
+        const ang = tSim * 0.14;
+        return {
+          pos: new THREE.Vector3(Math.sin(ang) * 145, 78, 175 + Math.cos(ang) * 115),
+          look: new THREE.Vector3(0, 4, 150),
+        };
+      }
+      const isCanyon = scName === 'B2_CANYON_30M';
+      const isFog = scName === 'C2_NIGHT_SMOKE_ARROWS';
+
+      // v4 电影级开场封面同款闪回机位（首屏 0~4s 直击红热枪管双人操作 + 压境万人蓝潮，底环严控 y<=82% 避字幕带！）
+      if (camPreset === 'hero_hook_close') {
+        const gx = mgPos[1][0];
+        const gz = mgPos[1][1];
+        const push = Math.sin(tSim * 0.45) * 0.40;
+        return {
+          pos: new THREE.Vector3(gx - 5.2 + push * 0.3, 5.45, gz - 8.9 + push * 0.5),
+          look: new THREE.Vector3(gx + 11.4, -5.8, gz + 21.0),
+        };
+      }
+
+      // v4 宏大战术横扫全景（用于开场 400m 战场速览与幕间过渡）
+      if (camPreset === 'tactical_sweep_high') {
+        const sweep = Math.sin(tSim * 0.16) * 28.0;
+        return {
+          pos: new THREE.Vector3(-32 + sweep, 108, -96),
+          look: new THREE.Vector3(4, 2, 128),
+        };
+      }
+
+      // v4 B2 30m 峡谷专用低机位（从谷口后上方收入 4 个阶梯机枪阵地与射手 + 笔直高耸峡谷通道与冲锋人潮！）
+      if (camPreset === 'canyon_mouth_low') {
+        return {
+          pos: new THREE.Vector3(9.2, 8.8, 1.5),
+          look: new THREE.Vector3(-0.6, -1.8, 105.0),
+        };
+      }
+
+      // v4 B2 30m 峡谷专用 136m 瓶颈堆积中近景（机位严控通道内 x=10.5 防穿崖壁，直观拍清倒地障碍带锁死！）
+      if (camPreset === 'canyon_choke_mid') {
+        return {
+          pos: new THREE.Vector3(10.5, 22.0, 70.0),
+          look: new THREE.Vector3(0.0, 1.2, 168.0),
+        };
+      }
+
+      if (camPreset === 'overview_45') {
+        // 45° 战术全景（拉回后撤确保 y=20m 的 4 个机枪阵地与 8 名射手稳落 y=68%~82%，绝不甩出底边也不入侵硬字幕带！）
+        if (isCanyon) {
+          return {
+            pos: new THREE.Vector3(34, 76, -48),
+            look: new THREE.Vector3(0, 2, 152),
+          };
+        }
+        const sweepX = Math.sin(tSim * 0.08) * 14;
+        if (scName === 'B1_MORALE_OPEN') {
+          return {
+            pos: new THREE.Vector3(sweepX, 138, -124),
+            look: new THREE.Vector3(0, 2, 118),
+          };
+        }
+        return {
+          pos: new THREE.Vector3(sweepX, 134, -128),
+          look: new THREE.Vector3(0, 2, 108),
+        };
+      }
+      if (camPreset === 'ots_gun2' || camPreset === 'low_barrel_20') {
+        // v3 中近景战术斜俯位（距 2 号机枪右后上方 9.5~11.5m、离地高 5.4~6.2m，微退半步兼顾人枪清晰度与万人潮纵深压迫感！）：
+        // - 左下三分线前景完整呈现「弧形前掩体 + 机枪与落地三脚架 + 地面弹药箱/弹链 + 正副双人射手 + 烧红枪管/冷白蒸汽」；
+        // - 阵地光环最底端严格稳控在 y <= 82% 以上，绝不擦边 y >= 85% 硬字幕安全带；
+        // - 中上方同步收入大片压境万人青潮与多道交叉火线！
+        const isC1 = (scName === 'C1_CAVALRY_AIRCOOLED' || scName === 'C1_CAVALRY_MAXIM');
+        const focusG = isC1 ? 3 : 1;
+        const gx = mgPos[focusG][0];
+        const gz = mgPos[focusG][1];
+        if (scName === 'C1_CAVALRY_AIRCOOLED') {
+          return {
+            pos: new THREE.Vector3(gx - 5.6, 5.8, gz - 8.8),
+            look: new THREE.Vector3(gx + 13.0, -5.6, gz + 22.0),
+          };
+        }
+        if (scName === 'C1_CAVALRY_MAXIM') {
+          return {
+            pos: new THREE.Vector3(gx - 6.8, 6.45, gz - 9.8),
+            look: new THREE.Vector3(gx + 13.0, -7.6, gz + 20.0),
+          };
+        }
+        if (minDist < 22.0) {
+          // 防线失守瞬间：10.5m 中近景，前景双人死守 + 中景压境人潮 + 上方夜空留白严控亮度 <= 35
+          return {
+            pos: new THREE.Vector3(gx - 5.2, 4.6, gz - 9.0),
+            look: new THREE.Vector3(gx + 11.5, 4.2, gz + 34.0),
+          };
+        }
+        // 标准 2 号机枪中近景斜俯位（3D 距枪 10.9m，离地高 5.8m，俯角把整组人枪与光环底沿稳稳托在 y <= 81% 以上，彻底避让 y >= 85% 字幕带！）
+        const driftX = Math.sin(tSim * 0.22) * 0.28;
+        return {
+          pos: new THREE.Vector3(gx - 5.2 + driftX, 5.8, gz - 8.8),
+          look: new THREE.Vector3(gx + 11.5, -6.8, gz + 19.5),
+        };
+      }
+      if (camPreset === 'flank_32') {
+        // 28°~35° 斜俯侧视角：
+        // - C1 马克沁：距 4 号马克沁约 11.4m、高 6.0m 斜俯近景（双人分立 60kg 雪橇两侧抬架 + 贴地红盲区 + 右翼铁骑冲近，光环底沿严格 <= 82%！）
+        if (isCanyon) {
+          return {
+            pos: new THREE.Vector3(24.0, 44.0, -24.0),
+            look: new THREE.Vector3(0, 3.0, 145.0),
+          };
+        }
+        if (scName === 'C1_CAVALRY_MAXIM') {
+          const gx = mgPos[3][0], gz = mgPos[3][1];
+          return {
+            pos: new THREE.Vector3(gx - 6.8, 6.45, gz - 9.8),
+            look: new THREE.Vector3(gx + 13.0, -7.6, gz + 20.0),
+          };
+        }
+        if (scName === 'C1_CAVALRY_AIRCOOLED') {
+          const gx = mgPos[3][0], gz = mgPos[3][1];
+          return {
+            pos: new THREE.Vector3(gx - 12.0, 8.5, gz - 13.5),
+            look: new THREE.Vector3(gx + 14.0, 1.0, gz + 45.0),
+          };
+        }
+        return {
+          pos: new THREE.Vector3(-126, 62, -46),
+          look: new THREE.Vector3(10, 2, 138),
+        };
+      }
+      // 40° 仰角纵深（C2 60m 夜雾 + 150m 外越坡金色抛物线箭雨 / 水冷沸腾蒸汽）
+      if (isFog) {
+        return {
+          pos: new THREE.Vector3(-62, 34, -26),
+          look: new THREE.Vector3(10, 16, 108),
+        };
+      }
+      return {
+        pos: new THREE.Vector3(58, 38, -24),
+        look: new THREE.Vector3(-8, 6, 130),
+      };
+    }
+
+    // =========================================================================
+    // 7. 核心按帧驱动函数 renderShot(cfg)：60fps 插值 + 全特效 + 2D HUD
+    // =========================================================================
+    let _activeState = {
+      scenario: 'A1_SYNC_OVERHEAT',
+      tSim: 0.0,
+      camPreset: 'overview_45',
+      showModelRef: false,
+      hitImp: 0.0,
+      matrixMode: false,
+      matrixProgress: 1.0,
+      customBannerKey: null,
+    };
+
+    async function renderShot(cfg) {
+      const scName = cfg.scenario || _activeState.scenario;
+      const scBin = await loadScenarioBinary(scName);
+      const scMeta = scBin.meta;
+      const F = scMeta.n_frames;
+      const tSim = clamp(cfg.tSim ?? 0.0, 0.0, scMeta.end_time);
+      const camPreset = cfg.camPreset || 'overview_45';
+      const matrixMode = Boolean(cfg.matrixMode);
+
+      _activeState = { ..._activeState, ...cfg, scenario: scName, tSim, camPreset, matrixMode };
+
+      // 1) 帧间平滑线性插值索引
+      const fPos = clamp(tSim / scMeta.dt_record, 0, F - 1);
+      const i0 = Math.floor(fPos);
+      const i1 = Math.min(F - 1, i0 + 1);
+      const u = fPos - i0;
+
+      const isCanyon = scName === 'B2_CANYON_30M';
+      const isWater = scName === 'A3_MAXIM_WATERCOOLED' || scName === 'C1_CAVALRY_MAXIM';
+      const isFog = scName === 'C2_NIGHT_SMOKE_ARROWS';
+
+      // 切换场景地形与浓雾密度
+      canyonGroup.visible = isCanyon;
+      fogRingGroup.visible = isFog;
+      core.scene.fog.density = isFog ? 0.0068 : (isCanyon ? 0.0012 : 0.00135);
+      core.scene.fog.color.setHex(isFog ? 0x060E1C : 0x0A111D);
+      core.scene.background.setHex(isFog ? 0x060E1C : 0x0A111D);
+
+      // 2) 更新 10,000 智能体 InstancedMesh（零 GC 分配）
+      const posCm = scBin.posCm;
+      const states = scBin.states;
+      const baseP0 = i0 * N_AGENTS * 2;
+      const baseP1 = i1 * N_AGENTS * 2;
+      const baseS = i0 * N_AGENTS;
+
+      const closestCands = []; // 若处于低机位特写，顺带收集最近的 6 个活体坐标
+
+      function fillInstanced(mesh, idList, defaultCol, unitKind) {
+        const cnt = idList.length;
+        mesh.count = cnt;
+        mesh.visible = cnt > 0;
+        if (cnt === 0) return;
+
+        const matArr = mesh.instanceMatrix.array;
+        const isLow = camPreset === 'low_barrel_20';
+        const cChgR = defaultCol.r, cChgG = defaultCol.g, cChgB = defaultCol.b;
+        const cSupR = COL_SUPPRESSED.r, cSupG = COL_SUPPRESSED.g, cSupB = COL_SUPPRESSED.b;
+        const cFleR = COL_FLEE.r, cFleG = COL_FLEE.g, cFleB = COL_FLEE.b;
+        const cDwnR = COL_DOWN.r, cDwnG = COL_DOWN.g, cDwnB = COL_DOWN.b;
+
+        if (!mesh.instanceColor) {
+          mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(mesh.instanceMatrix.count * 3), 3);
+        }
+        const colArr = mesh.instanceColor.array;
+
+        for (let k = 0; k < cnt; k++) {
+          const aid = idList[k];
+          const o0 = baseP0 + aid * 2;
+          const o1 = baseP1 + aid * 2;
+          const x0 = (posCm[o0] + OFF_X) * 0.01;
+          const z0 = (posCm[o0 + 1] + OFF_Y) * 0.01;
+          const x1 = (posCm[o1] + OFF_X) * 0.01;
+          const z1 = (posCm[o1 + 1] + OFF_Y) * 0.01;
+          const x = x0 + (x1 - x0) * u;
+          const z = z0 + (z1 - z0) * u;
+          const st = states[baseS + aid];
+          const mOff = k * 16;
+          const cOff = k * 3;
+
+          if (st === 3) {
+            // DOWN：压扁贴地清晰钢蓝障碍带（零对象分配直写 4x4 矩阵，微放大 1.15x 强化地面高阻视觉兑现）
+            matArr[mOff] = 1.20; matArr[mOff + 1] = 0.0; matArr[mOff + 2] = -0.36; matArr[mOff + 3] = 0.0;
+            matArr[mOff + 4] = 0.0;  matArr[mOff + 5] = 0.022; matArr[mOff + 6] = 0.25;  matArr[mOff + 7] = 0.0;
+            matArr[mOff + 8] = 0.36; matArr[mOff + 9] = -1.24; matArr[mOff + 10] = 0.08; matArr[mOff + 11] = 0.0;
+            matArr[mOff + 12] = x;   matArr[mOff + 13] = 0.16; matArr[mOff + 14] = z;    matArr[mOff + 15] = 1.0;
+            colArr[cOff] = cDwnR; colArr[cOff + 1] = cDwnG; colArr[cOff + 2] = cDwnB;
+          } else if (st === 2) {
+            // FLEE：旋转 180° 反向狂奔（骑兵叠加奔腾起伏）
+            const by = unitKind === 1 ? Math.abs(Math.sin(tSim * 14.5 + aid * 0.73)) * 0.26 : 0.0;
+            matArr[mOff] = -1.24; matArr[mOff + 1] = 0; matArr[mOff + 2] = 0;     matArr[mOff + 3] = 0;
+            matArr[mOff + 4] = 0;     matArr[mOff + 5] = 1.24; matArr[mOff + 6] = 0;  matArr[mOff + 7] = 0;
+            matArr[mOff + 8] = 0;     matArr[mOff + 9] = 0; matArr[mOff + 10] = -1.24; matArr[mOff + 11] = 0;
+            matArr[mOff + 12] = x;    matArr[mOff + 13] = by; matArr[mOff + 14] = z;   matArr[mOff + 15] = 1;
+            colArr[cOff] = cFleR; colArr[cOff + 1] = cFleG; colArr[cOff + 2] = cFleB;
+          } else if (st === 1) {
+            // SUPPRESSED：压低身姿柠檬金
+            matArr[mOff] = 1.16; matArr[mOff + 1] = 0; matArr[mOff + 2] = 0;    matArr[mOff + 3] = 0;
+            matArr[mOff + 4] = 0;    matArr[mOff + 5] = 0.78; matArr[mOff + 6] = 0; matArr[mOff + 7] = 0;
+            matArr[mOff + 8] = 0;    matArr[mOff + 9] = 0; matArr[mOff + 10] = 1.16; matArr[mOff + 11] = 0;
+            matArr[mOff + 12] = x;   matArr[mOff + 13] = 0; matArr[mOff + 14] = z;  matArr[mOff + 15] = 1;
+            colArr[cOff] = cSupR; colArr[cOff + 1] = cSupG; colArr[cOff + 2] = cSupB;
+          } else {
+            // CHARGE：全速冷青冲锋（v4 重骑兵叠加奔腾起伏 + 轻微转向偏差，消除僵硬平移方块感）
+            if (unitKind === 1) {
+              const by = Math.abs(Math.sin(tSim * 14.5 + aid * 0.73)) * 0.28;
+              const yawJ = Math.sin(aid * 1.91) * 0.08;
+              const cs = Math.cos(yawJ) * 1.20;
+              const sn = Math.sin(yawJ) * 1.20;
+              matArr[mOff] = cs;   matArr[mOff + 1] = 0;    matArr[mOff + 2] = -sn;  matArr[mOff + 3] = 0;
+              matArr[mOff + 4] = 0; matArr[mOff + 5] = 1.20; matArr[mOff + 6] = 0;   matArr[mOff + 7] = 0;
+              matArr[mOff + 8] = sn; matArr[mOff + 9] = 0;  matArr[mOff + 10] = cs;  matArr[mOff + 11] = 0;
+              matArr[mOff + 12] = x; matArr[mOff + 13] = by; matArr[mOff + 14] = z;  matArr[mOff + 15] = 1;
+            } else {
+              matArr[mOff] = 1.18; matArr[mOff + 1] = 0; matArr[mOff + 2] = 0;    matArr[mOff + 3] = 0;
+              matArr[mOff + 4] = 0;    matArr[mOff + 5] = 1.18; matArr[mOff + 6] = 0; matArr[mOff + 7] = 0;
+              matArr[mOff + 8] = 0;    matArr[mOff + 9] = 0; matArr[mOff + 10] = 1.18; matArr[mOff + 11] = 0;
+              matArr[mOff + 12] = x;   matArr[mOff + 13] = 0; matArr[mOff + 14] = z;  matArr[mOff + 15] = 1;
+            }
+            colArr[cOff] = cChgR; colArr[cOff + 1] = cChgG; colArr[cOff + 2] = cChgB;
+          }
+
+          if (isLow && st !== 3 && unitKind !== 2 && z < 75 && closestCands.length < 18) {
+            closestCands.push({ x, z, st });
+          }
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.instanceColor.needsUpdate = true;
+      }
+
+      fillInstanced(infInst, scBin.infIds, COL_CHARGE, 0);
+      fillInstanced(cavInst, scBin.cavIds, COL_CAV_CHARGE, 1);
+      fillInstanced(archInst, scBin.archIds, COL_ARCH_CHARGE, 2);
+
+      // 近景 6 名精细蓝图人形（仅 20° 低机位启用）
+      closestCands.sort((a, b) => a.z - b.z);
+      for (let k = 0; k < closeupSoldiers.length; k++) {
+        const hs = closeupSoldiers[k];
+        if (camPreset === 'low_barrel_20' && k < closestCands.length) {
+          const c = closestCands[k];
+          hs.root.visible = true;
+          hs.setPose({
+            x: c.x, z: c.z,
+            rotY: c.st === 2 ? 0 : Math.PI,
+            pose: c.st === 1 ? 'crouch_shield' : 'walk',
+            dangerMix: c.st === 2 ? 0.95 : 0.05,
+            tAnim: tSim + k * 0.4,
+            showBreathRing: false,
+          });
+        } else {
+          hs.root.visible = false;
+        }
+      }
+
+      // 3) 4 挺重机枪逐帧遥测插值 + 枪管变色 + 火花/蒸汽 + 曳光弹道 + 8 名射手姿态
+      const mgPos = scMeta.mg_pos;
+      const yaw0 = scMeta.mg_yaw[i0], yaw1 = scMeta.mg_yaw[i1];
+      const bT0 = scMeta.mg_barrel_temp[i0], bT1 = scMeta.mg_barrel_temp[i1];
+      const wT0 = scMeta.mg_water_temp[i0], wT1 = scMeta.mg_water_temp[i1];
+      const belt0 = scMeta.mg_ammo_belt[i0];
+      const down0 = scMeta.mg_downtime[i0], down1 = scMeta.mg_downtime[i1];
+      const reason0 = scMeta.mg_downtime_reason[i0];
+      const firing0 = scMeta.mg_firing[i0];
+      const firing1 = scMeta.mg_firing[i1];
+      const rounds0 = scMeta.mg_total_rounds[i0];
+
+      const tel = {
+        mgBarrelTemp: [0, 0, 0, 0],
+        mgWaterTemp: [0, 0, 0, 0],
+        mgBelt: [0, 0, 0, 0],
+        mgDowntime: [0, 0, 0, 0],
+        mgReason: [0, 0, 0, 0],
+        mgFiring: [0, 0, 0, 0],
+        alive: Math.round(lerp(scMeta.alive[i0], scMeta.alive[i1], u)),
+        down: Math.round(lerp(scMeta.down[i0], scMeta.down[i1], u)),
+        fleeRatio: lerp(scMeta.flee_ratio[i0], scMeta.flee_ratio[i1], u),
+        minDist: lerp(scMeta.min_dist[i0], scMeta.min_dist[i1], u),
+        ammoKg: lerp(scMeta.ammo_kg[i0], scMeta.ammo_kg[i1], u),
+        totalRounds: rounds0[0] + rounds0[1] + rounds0[2] + rounds0[3],
+        cumSwaps: scMeta.cum_swaps[i0],
+      };
+
+      // 预先计算当前机位，供近相机 (<25m) 枪口火焰与曳光弹束自动收敛亮度/粗细
+      const minDistNow = lerp(scMeta.min_dist[i0], scMeta.min_dist[i1], u);
+      const camPose = cfg.customCam
+        ? {
+            pos: new THREE.Vector3(...cfg.customCam.pos),
+            look: new THREE.Vector3(...cfg.customCam.look),
+          }
+        : computeCameraPose(scName, tSim, camPreset, mgPos, minDistNow, matrixMode);
+
+      for (let g = 0; g < 4; g++) {
+        const m = mgUnits[g];
+        const gx = mgPos[g][0], gz = mgPos[g][1];
+        const yawDeg = lerp(yaw0[g], yaw1[g], u);
+        const yawRad = THREE.MathUtils.degToRad(yawDeg);
+        const bTemp = lerp(bT0[g], bT1[g], u);
+        const wTemp = lerp(wT0[g], wT1[g], u);
+        const dSec = lerp(down0[g], down1[g], u);
+        const reason = reason0[g];
+        const firing = (firing0[g] > 0 || firing1[g] > 0) && reason === 0;
+        const camDistToGun = Math.hypot(camPose.pos.x - gx, camPose.pos.y - 1.2, camPose.pos.z - gz);
+        // 相机距枪口 < 25m 时自动衰减弹束粗细与叠加透明度，彻底消灭死白光斑
+        const nearAtten = clamp((camDistToGun - 4.0) / 21.0, 0.30, 1.0);
+        // 视距自适应战术缩放：近景过肩 (<22m) 1.18~1.32x 锐利清晰；中远景 (>=25m) 平滑放大至 2.6~3.3x（峡谷限 1.75x 防重叠）
+        let emplScale;
+        if (camDistToGun < 22.0) {
+          emplScale = lerp(1.20, 1.32, clamp((camDistToGun - 5.5) / 16.5, 0.0, 1.0));
+        } else {
+          const farMax = isCanyon ? 1.72 : 3.25;
+          const farU = smoothstep(22.0, 145.0, camDistToGun);
+          emplScale = lerp(1.32, farMax, farU);
+        }
+
+        tel.mgBarrelTemp[g] = bTemp;
+        tel.mgWaterTemp[g] = wTemp;
+        tel.mgBelt[g] = belt0[g];
+        tel.mgDowntime[g] = dSec;
+        tel.mgReason[g] = reason;
+        tel.mgFiring[g] = firing ? 1 : 0;
+
+        m.root.position.set(gx, 0, gz);
+        m.emplGroup.scale.setScalar(emplScale);
+        m.crewPivot.rotation.y = yawRad;
+        m.airGroup.visible = !isWater;
+        m.waterGroup.visible = isWater;
+
+        // 枪身开火高频微幅后坐力震动（仅动枪身，三脚架与雪橇牢牢钉在地面 y=0.0！）
+        const gunKick = firing ? -Math.abs(Math.sin(tSim * 54.0 + g * 1.3)) * 0.022 : 0.0;
+        m.airBody.position.z = gunKick;
+        m.waterBody.position.z = gunKick * 0.7;
+
+        // 强制刷新阵地世界矩阵，读取显式枪口锚点 muzzleTip 世界坐标（死锁枪口焰与曳光弹束起点！）
+        m.root.updateMatrixWorld(true);
+        const activeMuzzle = isWater ? m.waterMuzzleTip : m.airMuzzleTip;
+        const muzzleWorld = new THREE.Vector3();
+        activeMuzzle.getWorldPosition(muzzleWorld);
+        const muzzleFwd = new THREE.Vector3(Math.sin(yawRad), 0, Math.cos(yawRad));
+
+        // 阵地底座光环状态配色（近景柔和克制不抢射手，全景明亮一眼识别 4 处人机火力点）
+        const isDisabled = reason === 5;
+        const isSwap = reason === 2 || (!isWater && bTemp >= 488 && reason !== 0);
+        const isPivot = reason === 3;
+        const ringNearScale = camDistToGun < 18.0 ? 0.56 : 1.0;
+        if (isDisabled) {
+          m.baseRingMat.color.setRGB(0.85, 0.12, 0.20);
+          m.baseRingMat.opacity = 0.28 * ringNearScale;
+        } else if (isSwap || isPivot) {
+          m.baseRingMat.color.setRGB(1.25, 0.22, 0.32);
+          m.baseRingMat.opacity = (0.58 + 0.18 * Math.sin(tSim * 12.0 + g)) * ringNearScale;
+        } else if (firing) {
+          m.baseRingMat.color.setRGB(0.18, 0.96, 1.18);
+          m.baseRingMat.opacity = 0.54 * ringNearScale;
+        } else {
+          m.baseRingMat.color.setRGB(0.14, 0.76, 0.94);
+          m.baseRingMat.opacity = 0.36 * ringNearScale;
+        }
+
+        // 气冷枪管热力学变色 (20°C -> 500°C)
+        const heatNorm = clamp((bTemp - 20.0) / 480.0, 0.0, 1.0);
+        m.barrelMat.uniforms.uHeat.value = heatNorm;
+
+        // 水冷马克沁水套沸腾发光增强
+        if (isWater) {
+          const boilNorm = clamp((wTemp - 60.0) / 40.0, 0.0, 1.0);
+          m.jacketMat.emissive.setRGB(0.05 + 0.15 * boilNorm, 0.25 + 0.35 * boilNorm, 0.42 + 0.45 * boilNorm);
+        }
+
+        // 枪口焰（严格硬绑定在 muzzleTip 世界坐标端面中心，沿枪管中心轴线射出，绝不悬空！）
+        m.muzzleFlash.visible = firing;
+        if (firing) {
+          m.muzzleFlash.position.copy(muzzleWorld);
+          m.muzzleFlash.rotation.set(0, yawRad, 0);
+          const scFlash = (0.72 + 0.22 * Math.abs(Math.sin(tSim * 47.0 + g * 2.1))) * nearAtten * emplScale;
+          m.muzzleFlash.scale.set(scFlash, scFlash, scFlash);
+        }
+
+        // v3 收口：永久关闭半空悬空粗实心警报圆环（消除头顶呼啦圈违和感，仅保留贴地地面脉冲警示环与枪管火星！）
+        m.alertRing.visible = false;
+
+        // 气冷 500°C 过热高温火花粒子（从红热枪管上方飘出）
+        const showSparks = !isWater && (bTemp >= 435 || isSwap);
+        m.hotSparks.visible = showSparks;
+        if (showSparks) {
+          const sp = m.sparkGeo.attributes.position.array;
+          for (let p = 0; p < sp.length / 3; p++) {
+            const ph = ((tSim * 1.45 + p * 0.137 + g * 0.31) % 1.0);
+            const ang = p * 2.39996;
+            const rad = 0.15 + ph * 1.05;
+            sp[p * 3] = Math.sin(yawRad) * 1.25 + Math.cos(ang) * rad;
+            sp[p * 3 + 1] = 1.08 + ph * 2.9 - ph * ph * 0.85;
+            sp[p * 3 + 2] = Math.cos(yawRad) * 1.25 + Math.sin(ang) * rad;
+          }
+          m.sparkGeo.attributes.position.needsUpdate = true;
+        }
+
+        // 水冷马克沁 100°C 持续细腻冷白蒸汽缕（从粗水套顶部飘升）
+        const showSteam = isWater && wTemp >= 95.0;
+        m.steamPlume.visible = showSteam;
+        if (showSteam) {
+          m.steamMat.size = camDistToGun < 18.0 ? 0.92 : 1.75;
+          m.steamMat.opacity = camDistToGun < 18.0 ? 0.26 : 0.38;
+          const st = m.steamGeo.attributes.position.array;
+          for (let p = 0; p < st.length / 3; p++) {
+            const ph = ((tSim * 0.52 + p * 0.173 + g * 0.23) % 1.0);
+            const windDrift = ph * 1.25 + Math.sin(tSim * 2.1 + p * 0.7) * (0.16 + ph * 0.50);
+            st[p * 3] = Math.sin(yawRad) * 1.06 + windDrift;
+            st[p * 3 + 1] = 1.22 + ph * 5.0;
+            st[p * 3 + 2] = Math.cos(yawRad) * 1.06 + Math.cos(p * 1.3) * (0.14 + ph * 0.48);
+          }
+          m.steamGeo.attributes.position.needsUpdate = true;
+        }
+
+        // 地面交叉火力扇面
+        m.fireFan.visible = firing;
+        m.fireFan.rotation.y = yawRad;
+        m.fireFan.scale.setScalar(isFog ? 0.25 : 1.0);
+        if (firing) {
+          m.fanMat.opacity = (0.07 + 0.03 * Math.sin(tSim * 24.0 + g)) * nearAtten;
+        }
+
+        // C1 水冷马克沁 14s 重架转向盲区平铺猩红扇面
+        m.blindGroup.visible = scName === 'C1_CAVALRY_MAXIM' && (isPivot || tSim >= 20.0);
+
+        // 3D 实体高亮曳光弹道束：严格从 muzzleWorld 枪口端面中心沿枪管中心轴线射出，彻底杜绝浮空或偏离枪口！
+        m.tracerInst.visible = firing;
+        if (firing) {
+          m.gunTracerMat.opacity = 0.68 * nearAtten;
+          const maxLen = isFog ? 62.0 : Math.min(350.0, Math.max(105.0, tel.minDist + 80.0));
+          const boltHalfLen = 6.5 * (isFog ? 0.55 : lerp(0.55, 1.0, nearAtten));
+          for (let b = 0; b < 16; b++) {
+            const ph = ((tSim * 4.5 + b / 16.0 + g * 0.19) % 1.0);
+            // 仅在远距叠加极微自然散布，近枪口段 (<20m) 严格贴合枪管中心轴线！
+            const spread = ((b % 5) - 2) * 0.014 * smoothstep(0.02, 0.25, ph);
+            const ang = yawRad + spread;
+            const sy = Math.sin(ang);
+            const cy = Math.cos(ang);
+            const dist = boltHalfLen + 0.35 + ph * maxLen;
+            // 起点精确等于 muzzleWorld.y，随飞行距离微微平直前射（零垂直悬空偏差！）
+            _pos.set(muzzleWorld.x + sy * dist, muzzleWorld.y, muzzleWorld.z + cy * dist);
+            _quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+            _scale.set(nearAtten * 0.85, nearAtten * 0.85, isFog ? 0.55 : lerp(0.55, 1.0, nearAtten));
+            _mat4.compose(_pos, _quat, _scale);
+            m.tracerInst.setMatrixAt(b, _mat4);
+          }
+          m.tracerInst.instanceMatrix.needsUpdate = true;
+        }
+
+        // 8 名正/副射手 v3 精准中轴站位（挂载于 crewPivot，与机枪、落地弹药箱、前移掩体零穿模！）
+        // 注：Three.js 中 +Z 为枪口前向，故 +X 为机枪左侧（副射手与弹药箱所在侧），x=0 为枪尾中轴线！
+        m.spareBarrel.visible = !isWater;
+        if (isDisabled) {
+          // C2 箭雨失能态：冷青转暗猩红并伏倒
+          m.spareBarrelMat.color.setRGB(0.10, 0.34, 0.44);
+          m.spareBarrel.position.set(0.98, 0.05, 0.42);
+          m.spareBarrel.rotation.set(0, 0.12, 0);
+          m.gunner.setPose({
+            x: 0.0, z: -1.18, rotY: 0.25,
+            pose: 'collapsed', dangerMix: 1.0, dimDisabled: true,
+            tAnim: tSim + g, showBreathRing: false,
+          });
+          m.loader.setPose({
+            x: 0.92, z: -0.58, rotY: -0.75,
+            pose: 'collapsed', dangerMix: 1.0, dimDisabled: true,
+            tAnim: tSim + g + 1.3, showBreathRing: false,
+          });
+        } else if (isPivot && isWater) {
+          // C1 水冷马克沁 14s 重架转向：正副射手分立 60kg 雪橇脚架左右外侧 (x=±0.82m) 俯身紧握两侧抬把缓慢转向
+          m.gunner.setPose({
+            x: -0.82, z: -0.18, rotY: 1.32,
+            pose: 'mg_lift_pivot', dangerMix: 0.62,
+            tAnim: tSim + g, showBreathRing: false,
+          });
+          m.loader.setPose({
+            x: 0.82, z: -0.18, rotY: -1.32,
+            pose: 'mg_lift_pivot', dangerMix: 0.62,
+            tAnim: tSim + g + 0.5, showBreathRing: false,
+          });
+        } else if (isSwap && !isWater) {
+          // 气冷 500°C 过热换管：主射手微侧身掀盖解锁、副射手于左侧前方外延双手水平托举备用枪管（完全位于胸手前方，零穿人体/机匣！）
+          m.spareBarrelMat.color.setRGB(0.18, 0.84, 1.02);
+          m.gunner.setPose({
+            x: -0.06, z: -0.98, rotY: 0.08,
+            pose: 'mg_swap_gunner', dangerMix: 0.72,
+            tAnim: tSim + g, showBreathRing: false,
+          });
+          m.loader.setPose({
+            x: 0.98, z: 0.14, rotY: -1.28,
+            pose: 'mg_swap_loader', dangerMix: 0.52,
+            tAnim: tSim + g + 0.4, showBreathRing: false,
+          });
+          m.spareBarrel.position.set(0.48, 0.96 + Math.sin(tSim * 6.5 + g) * 0.035, 0.82);
+          m.spareBarrel.rotation.set(0, -0.18, 0);
+        } else {
+          // 正常射击态 / 换链态 / 马克沁沸腾持续输出态：
+          // - 备用枪管平放于弹药箱前侧地面 (y=0.05m，暗青低对比不抢镜)，绝不斜插人肩后；
+          // - 主射手严格居枪尾正后中轴线 (x=0.0, z=-0.98)，双手精准贴合枪尾双握把；
+          // - 副射手居左侧前错位 (x=+0.88, z=-0.42) 内转 ~48° (rotY=-0.84)，与主射手及弹药箱保持明显净空、零手臂交叠！
+          m.spareBarrelMat.color.setRGB(0.10, 0.36, 0.48);
+          m.spareBarrel.position.set(0.98, 0.05, 0.42);
+          m.spareBarrel.rotation.set(0, 0.08, 0);
+          const isReload = reason === 1 || reason === 3;
+          m.gunner.setPose({
+            x: 0.0, z: -0.98, rotY: 0.0,
+            pose: 'mg_fire', firing, dangerMix: isReload ? 0.35 : 0.0,
+            tAnim: tSim + g, showBreathRing: false,
+          });
+          m.loader.setPose({
+            x: 0.88, z: -0.42, rotY: -0.84,
+            pose: 'mg_feed', firing, dangerMix: isReload ? 0.42 : 0.0,
+            tAnim: tSim + g + 0.7, showBreathRing: false,
+          });
+        }
+      }
+
+      // 4) 更新 v4 弹幕前锋受击火花 + 重骑兵冲锋尘烟 + C2 3D 金色抛物线箭雨
+      {
+        const impArr = impactGeo.attributes.position.array;
+        for (let g = 0; g < 4; g++) {
+          const isFire = tel.mgFiring[g] > 0;
+          const gx = mgPos[g][0], gz = mgPos[g][1];
+          const yawRad = THREE.MathUtils.degToRad(lerp(yaw0[g], yaw1[g], u));
+          const maxHitDist = isFog ? 60.0 : clamp(minDistNow + 14.0, 14.0, 325.0);
+          for (let k = 0; k < 12; k++) {
+            const idx = (g * 12 + k) * 3;
+            if (!isFire) {
+              impArr[idx] = 0; impArr[idx + 1] = -80; impArr[idx + 2] = 0;
+              continue;
+            }
+            const ph = ((tSim * 6.8 + k * 0.213 + g * 0.37) % 1.0);
+            const spread = ((k % 7) - 3) * 0.022;
+            const ang = yawRad + spread;
+            const dHit = clamp(maxHitDist + ((k % 5) - 2) * 5.5, 10.0, isFog ? 62.0 : 340.0);
+            impArr[idx] = gx + Math.sin(ang) * dHit + Math.cos(k * 2.1) * ph * 1.4;
+            impArr[idx + 1] = 0.55 + Math.sin(ph * Math.PI) * 1.85;
+            impArr[idx + 2] = gz + Math.cos(ang) * dHit + Math.sin(k * 1.7) * ph * 1.4;
+          }
+        }
+        impactGeo.attributes.position.needsUpdate = true;
+
+        // C1 重骑兵冲锋尾尘（从活体骑兵中稀疏采样 120 处，自然飘升）
+        const hasCav = scBin.cavIds.length > 0;
+        cavDustPoints.visible = hasCav;
+        if (hasCav) {
+          const cdArr = cavDustGeo.attributes.position.array;
+          const stride = Math.max(1, Math.floor(scBin.cavIds.length / N_CAV_DUST));
+          for (let i = 0; i < N_CAV_DUST; i++) {
+            const aid = scBin.cavIds[(i * stride) % scBin.cavIds.length];
+            const st = states[baseS + aid];
+            const off = i * 3;
+            if (st === 3) {
+              cdArr[off] = 0; cdArr[off + 1] = -80; cdArr[off + 2] = 0;
+              continue;
+            }
+            const o0 = baseP0 + aid * 2;
+            const cx = (posCm[o0] + OFF_X) * 0.01;
+            const cz = (posCm[o0 + 1] + OFF_Y) * 0.01;
+            const ph = ((tSim * 1.6 + i * 0.17) % 1.0);
+            cdArr[off] = cx + Math.sin(i * 2.3) * (0.8 + ph * 1.8);
+            cdArr[off + 1] = 0.4 + ph * 2.2;
+            cdArr[off + 2] = cz + 2.2 + ph * 4.5;
+          }
+          cavDustGeo.attributes.position.needsUpdate = true;
+        }
+      }
+      updateArrowRain(tSim, isFog);
+
+      // 5) 更新相机机位 + 近相机防穿镜淡出（支持 hideHud 参数供 4K 封面剧照截取）
+      core.camera.position.copy(camPose.pos);
+      core.camera.lookAt(camPose.look);
+      core.camera.updateMatrixWorld();
+      core.updateProximityFade(camPose.look);
+
+      // 6) 渲染 3D + 2D 纯母语大字 HUD（封面剧照模式 hideHud=true 时清空 2D HUD）
+      core.render();
+      if (cfg.hideHud) {
+        hud.ctx.clearRect(0, 0, hud.canvas.width, hud.canvas.height);
+      } else {
+        hud.draw({
+          scenario: scName,
+          tSim,
+          telemetry: tel,
+          showModelRef: Boolean(cfg.showModelRef),
+          hitImp: cfg.hitImp || 0.0,
+          matrixMode,
+          matrixProgress: cfg.matrixProgress ?? 1.0,
+          batchSummary: MANIFEST.batch_summary,
+          customBannerKey: cfg.customBannerKey || null,
+          eventKey: cfg.eventKey || null,
+        });
+      }
+
+      return { scenario: scName, tSim, minDist: tel.minDist, down: tel.down };
+    }
+
+    // 暴露给 Python CDP 确定性截帧脚本与自动纯净度校验
+    window.renderShot = renderShot;
+    window.preloadScenarios = async (list) => {
+      for (const sc of list) await loadScenarioBinary(sc);
+      return true;
+    };
+    window.setLang = (l) => hud.setLang(l);
+    window.getHudStaticTexts = () => getEp08HudStaticTexts(hud.lang);
+    window.EP08_MANIFEST = MANIFEST;
+    window.__L2_READY__ = true;
+
+    await renderShot({ scenario: 'A1_SYNC_OVERHEAT', tSim: 20.9, camPreset: 'low_barrel_20', showModelRef: true });
+
+    // =========================================================================
+    // 8. 交互预览控制（非 capture 模式）
+    // =========================================================================
+    if (!CAPTURE_MODE) {
+      let playing = true;
+      let curSc = 'A1_SYNC_OVERHEAT';
+      let curCam = 'overview_45';
+      let curT = 0.0;
+      const selSc = document.getElementById('sel-scenario');
+      const selCam = document.getElementById('sel-cam');
+      const btnPlay = document.getElementById('btn-play');
+      const btnLang = document.getElementById('btn-lang');
+      const slider = document.getElementById('slider-time');
+      const lbl = document.getElementById('lbl-time');
+
+      selSc.addEventListener('change', async () => {
+        curSc = selSc.value;
+        curT = 0.0;
+        slider.max = String(MANIFEST.scenarios[curSc].end_time);
+        await renderShot({ scenario: curSc, tSim: curT, camPreset: curCam });
+      });
+      selCam.addEventListener('change', async () => {
+        curCam = selCam.value;
+        await renderShot({ scenario: curSc, tSim: curT, camPreset: curCam });
+      });
+      btnPlay.addEventListener('click', () => { playing = !playing; btnPlay.textContent = playing ? '暂停' : '播放'; });
+      btnLang.addEventListener('click', async () => {
+        hud.setLang(hud.lang === 'zh' ? 'en' : 'zh');
+        await renderShot({ scenario: curSc, tSim: curT, camPreset: curCam });
+      });
+      slider.addEventListener('input', async () => {
+        playing = false; btnPlay.textContent = '播放';
+        curT = Number(slider.value);
+        lbl.textContent = `${curT.toFixed(1)}s`;
+        await renderShot({ scenario: curSc, tSim: curT, camPreset: curCam });
+      });
+      let last = performance.now();
+      async function loop(now) {
+        const dt = Math.min(0.1, (now - last) / 1000.0);
+        last = now;
+        if (playing) {
+          const maxT = MANIFEST.scenarios[curSc].end_time;
+          curT = (curT + dt * 4.0) % maxT;
+          slider.value = String(curT);
+          lbl.textContent = `${curT.toFixed(1)}s`;
+          await renderShot({ scenario: curSc, tSim: curT, camPreset: curCam });
+        }
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>

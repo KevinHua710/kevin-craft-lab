@@ -1,0 +1,1489 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EP07 · 密闭电梯锂电池热失控 L2 3D 透明轿厢仿真</title>
+  <style>
+    @font-face {
+      font-family: "NotoSansSCBoldLocal";
+      src: url("/fonts/noto_bold.otf") format("opentype"), local("Noto Sans SC Bold"), local("Microsoft YaHei Bold");
+      font-weight: 700;
+      font-style: normal;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "BahnschriftLocal";
+      src: url("/fonts/bahnschrift.ttf") format("truetype"), local("Bahnschrift"), local("Segoe UI Bold");
+      font-weight: 700;
+      font-style: normal;
+      font-display: block;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #070C16;
+      font-family: "NotoSansSCBoldLocal", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      color: #f8fafc;
+    }
+    #canvas-host { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+    #hud-2d { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 10; }
+    #ui-controls {
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 9px 16px;
+      background: rgba(7, 12, 22, 0.88);
+      border: 1.5px solid rgba(34, 211, 238, 0.56);
+      border-radius: 12px;
+      backdrop-filter: blur(8px);
+      z-index: 25;
+      font-size: 13px;
+      max-width: 96vw;
+    }
+    #ui-controls button {
+      background: rgba(34, 211, 238, 0.14);
+      color: #e0f2fe;
+      border: 1px solid rgba(34, 211, 238, 0.72);
+      border-radius: 8px;
+      padding: 6px 11px;
+      cursor: pointer;
+      font-weight: 700;
+      font-family: inherit;
+    }
+    #ui-controls button.active {
+      background: rgba(34, 211, 238, 0.42);
+      color: #ffffff;
+      border-color: #facc15;
+    }
+    #ui-controls button:hover { background: rgba(34, 211, 238, 0.32); }
+    #ui-controls input[type="range"] { width: 210px; accent-color: #22d3ee; }
+    #ui-controls .lbl {
+      min-width: 118px;
+      color: #7dd3fc;
+      font-variant-numeric: tabular-nums;
+      font-family: "BahnschriftLocal", "Bahnschrift", monospace;
+    }
+    body.capture-mode #ui-controls { display: none !important; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../../shared/three_blueprint/vendor/three/build/three.module.js",
+      "three/addons/": "../../shared/three_blueprint/vendor/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="canvas-host"></div>
+  <canvas id="hud-2d" width="1920" height="1080"></canvas>
+
+  <div id="ui-controls">
+    <button data-grp="A" class="grp-btn">A组 缩角干等</button>
+    <button data-grp="B" class="grp-btn">B组 推车卡门</button>
+    <button data-grp="C" class="grp-btn">C组 拍键直立</button>
+    <button data-grp="D" class="grp-btn active">D组 贴地保命</button>
+    <button id="btn-play">暂停</button>
+    <button id="btn-cam">Free Orbit 360°</button>
+    <button id="btn-lang">中文 / EN</button>
+    <input id="slider-frame" type="range" min="0" max="1080" value="0" />
+    <span class="lbl" id="lbl-time">T = 0.00s</span>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import {
+      Blueprint3DCore,
+      PALETTE,
+      clamp,
+      createBlueprintHuman,
+      getSharedSparkDotTexture,
+      lerp,
+      loadBlueprintAsset,
+      mulberry32,
+      smoothstep,
+    } from '../../shared/three_blueprint/blueprint_3d_core.js';
+    import { EP07_HUD_STRINGS, Ep07HudOverlay2D, getEp07HudStaticTexts } from './ep07_hud_2d.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const MODE = params.get('mode') || 'interactive'; // capture | cover_still | human_qc | interactive
+    const CAPTURE_MODE = MODE === 'capture' || MODE === 'cover_still' || MODE === 'human_qc';
+    const COVER_STILL_MODE = MODE === 'cover_still';
+    const HUMAN_QC_MODE = MODE === 'human_qc';
+    const INIT_LANG = params.get('lang') === 'en' ? 'en' : 'zh';
+    const SIM_URL = params.get('sim') || '/ep07_sim_data.json';
+    const TL_URL = params.get('track') || `/ep07_timeline_${INIT_LANG}.json`;
+    const MODELS_BASE = params.get('models') || '/assets/models';
+    const TARGET_W = Number(params.get('w')) || (CAPTURE_MODE ? 2560 : window.innerWidth);
+    const TARGET_H = Number(params.get('h')) || (CAPTURE_MODE ? 1440 : window.innerHeight);
+
+    if (CAPTURE_MODE) document.body.classList.add('capture-mode');
+    try { await document.fonts.ready; } catch (_) {}
+
+    // =========================================================================
+    // 1. 加载 60Hz 仿真数据包与精确 4 幕时间轴（兼容离线交互内联模式）
+    // =========================================================================
+    const SIM_DATA = window.__EMBEDDED_EP07_SIM__ || await fetch(SIM_URL).then(r => {
+      if (!r.ok) throw new Error(`加载仿真数据失败: ${SIM_URL}`);
+      return r.json();
+    });
+    const TIMELINE = window.__EMBEDDED_EP07_TL__ || (MODE === 'capture'
+      ? await fetch(TL_URL).then(r => {
+          if (!r.ok) throw new Error(`加载时间轴失败: ${TL_URL}`);
+          return r.json();
+        })
+      : null);
+
+    const CAR_W = SIM_DATA.meta.car_w;  // 1.60m -> X ∈ [-0.80, +0.80]
+    const CAR_D = SIM_DATA.meta.car_d;  // 1.50m -> Z ∈ [-0.75, +0.75] (Z=-0.75 为前侧中分门!)
+    const CAR_H = SIM_DATA.meta.car_h;  // 2.30m -> Y ∈ [0.00, 2.30]
+    const DOOR_W = SIM_DATA.meta.door_w; // 0.90m -> X ∈ [-0.45, +0.45]
+    const T_IGN = SIM_DATA.meta.hero_t_ign; // 3.14s
+    const FPS = SIM_DATA.meta.fps || 60;
+
+    function simToWorldX(xM) { return xM - CAR_W * 0.5; }
+    function simToWorldZ(yM) { return yM - CAR_D * 0.5; }
+
+    function sampleSimGroup(groupKey, simT) {
+      const g = SIM_DATA.groups[groupKey];
+      const maxI = SIM_DATA.meta.n_sim_frames - 1;
+      const fPos = clamp(simT * FPS, 0, maxI);
+      const i0 = Math.floor(fPos);
+      const i1 = Math.min(maxI, i0 + 1);
+      const u = fPos - i0;
+      return {
+        group: groupKey,
+        t_sim: simT,
+        px: lerp(g.px[i0], g.px[i1], u),
+        py: lerp(g.py[i0], g.py[i1], u),
+        zh: lerp(g.zh[i0], g.zh[i1], u),
+        fac: lerp(g.fac[i0], g.fac[i1], u),
+        pos: g.pos[i0],
+        p2x: lerp(g.p2x[i0], g.p2x[i1], u),
+        p2y: lerp(g.p2y[i0], g.p2y[i1], u),
+        p3x: lerp(g.p3x[i0], g.p3x[i1], u),
+        p3y: lerp(g.p3y[i0], g.p3y[i1], u),
+        fl: lerp(g.fl[i0], g.fl[i1], u),
+        dg: lerp(g.dg[i0], g.dg[i1], u),
+        hrr: lerp(g.hrr[i0], g.hrr[i1], u),
+        rj: lerp(g.rj[i0], g.rj[i1], u),
+        zi: lerp(g.zi[i0], g.zi[i1], u),
+        tu: lerp(g.tu[i0], g.tu[i1], u),
+        tl: lerp(g.tl[i0], g.tl[i1], u),
+        fth: lerp(g.fth[i0], g.fth[i1], u),
+        ftx: lerp(g.ftx[i0], g.ftx[i1], u),
+        ft: lerp(g.ft[i0], g.ft[i1], u),
+        st: g.st[i0],
+        stopFloor: g.stop_floor,
+        doorPassT: g.door_passable_t,
+        doorJammed: g.door_jammed,
+      };
+    }
+
+    // =========================================================================
+    // 2. 初始化公共 L2 3D 底座（深海暗黑 #0A111D + 校准 UnrealBloomPass）
+    // =========================================================================
+    const core = new Blueprint3DCore(document.getElementById('canvas-host'), {
+      width: TARGET_W,
+      height: TARGET_H,
+      captureMode: CAPTURE_MODE,
+    });
+    core.scene.background = new THREE.Color(0x0A111D);
+    core.scene.fog = new THREE.FogExp2(0x070C16, 0.048);
+    core.camera.fov = 39;
+    core.camera.near = 0.06;
+    core.camera.far = 80;
+    core.camera.updateProjectionMatrix();
+
+    // 室内战情室微光 + 爆燃橙红点光源 + 清冷走廊青光
+    const firePointLight = new THREE.PointLight(0xff5a18, 0.0, 5.2, 1.8);
+    core.scene.add(firePointLight);
+    const corridorLight = new THREE.PointLight(0x22d3ee, 1.35, 5.5, 1.5);
+    corridorLight.position.set(0, 1.85, -1.85);
+    core.scene.add(corridorLight);
+    const cabinCeilingLight = new THREE.PointLight(0x7dd3fc, 0.72, 4.2, 1.6);
+    cabinCeilingLight.position.set(0, 2.18, 0);
+    core.scene.add(cabinCeilingLight);
+
+    const hudCanvas = document.getElementById('hud-2d');
+    const hud = new Ep07HudOverlay2D(hudCanvas, { lang: INIT_LANG });
+    hud.resize(TARGET_W, TARGET_H);
+
+    // =========================================================================
+    // 3. 构建 1:1 透明剖切电梯轿厢 (1.60m × 1.50m × 2.30m) + 自动面向相机淡出
+    // =========================================================================
+    function makeBrushedMetalTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512; c.height = 512;
+      const g = c.getContext('2d');
+      g.fillStyle = '#0A111D';
+      g.fillRect(0, 0, 512, 512);
+      // 微弱拉丝不锈钢横纹
+      for (let y = 0; y < 512; y += 2) {
+        const v = 10 + ((y * 19) % 7);
+        g.fillStyle = `rgb(${v},${v + 7},${v + 17})`;
+        g.fillRect(0, y, 512, 1);
+      }
+      // 细战术蓝图地面坐标格
+      g.strokeStyle = 'rgba(34, 211, 238, 0.16)';
+      g.lineWidth = 1.4;
+      for (let k = 0; k <= 512; k += 64) {
+        g.beginPath(); g.moveTo(k, 0); g.lineTo(k, 512); g.stroke();
+        g.beginPath(); g.moveTo(0, k); g.lineTo(512, k); g.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    function makeCorridorSignTexture(lang) {
+      const c = document.createElement('canvas');
+      c.width = 640; c.height = 180;
+      const g = c.getContext('2d');
+      g.clearRect(0, 0, 640, 180);
+      g.fillStyle = 'rgba(8, 34, 42, 0.86)';
+      g.strokeStyle = '#34D399';
+      g.lineWidth = 5;
+      g.beginPath(); g.roundRect(10, 10, 620, 160, 18); g.fill(); g.stroke();
+      const txt = EP07_HUD_STRINGS[lang === 'en' ? 'en' : 'zh'].corridorSign;
+      g.font = lang === 'en'
+        ? '700 66px "BahnschriftLocal", "Bahnschrift", sans-serif'
+        : '700 84px "NotoSansSCBoldLocal", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+      g.fillStyle = '#6EE7B7';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(txt, 320, 94);
+      const tex = new THREE.CanvasTexture(c);
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    const cabinRoot = new THREE.Group();
+    core.scene.add(cabinRoot);
+
+    // 深海战情室无限微网格地板基底
+    const envGrid = new THREE.GridHelper(18, 36, 0x16324d, 0x0e1d30);
+    envGrid.position.y = -0.025;
+    core.scene.add(envGrid);
+
+    // 轿厢拉丝不锈钢地板（接收爆燃橙红反光）
+    const floorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(CAR_W, 0.04, CAR_D),
+      new THREE.MeshStandardMaterial({
+        map: makeBrushedMetalTexture(),
+        roughness: 0.42,
+        metalness: 0.56,
+      })
+    );
+    floorMesh.position.set(0, -0.02, 0);
+    floorMesh.add(new THREE.LineSegments(
+      new THREE.EdgesGeometry(floorMesh.geometry),
+      new THREE.LineBasicMaterial({ color: PALETTE.HERO_CYAN_HDR.clone(), transparent: true, opacity: 0.82 })
+    ));
+    cabinRoot.add(floorMesh);
+
+    // 门外清冷青色走廊舞台 (Z ∈ [-2.75, -0.75]) + 纯母语地贴标牌
+    const corrFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.50, 2.15),
+      new THREE.MeshStandardMaterial({ color: 0x0A1A26, roughness: 0.65, metalness: 0.25 })
+    );
+    corrFloor.rotation.x = -Math.PI * 0.5;
+    corrFloor.position.set(0, -0.005, -CAR_D * 0.5 - 1.075);
+    cabinRoot.add(corrFloor);
+
+    const corrSignMat = new THREE.MeshBasicMaterial({
+      map: makeCorridorSignTexture(INIT_LANG),
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+    });
+    const corrSignMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 0.29), corrSignMat);
+    corrSignMesh.rotation.x = -Math.PI * 0.5;
+    corrSignMesh.position.set(0, 0.008, -CAR_D * 0.5 - 0.68);
+    cabinRoot.add(corrSignMesh);
+
+    // 四角承重立柱与顶部框架（高饱和冷青 EdgesGeometry）
+    const frameEdgeMat = new THREE.LineBasicMaterial({ color: PALETTE.HERO_CYAN_HDR.clone(), transparent: true, opacity: 0.90 });
+    const frameBox = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(CAR_W, CAR_H, CAR_D)),
+      frameEdgeMat
+    );
+    frameBox.position.set(0, CAR_H * 0.5, 0);
+    cabinRoot.add(frameBox);
+
+    // 轿厢半透明蓝图玻璃壁（面向相机自动透明剖切淡出列表）
+    const cutawayWalls = [];
+    function addCutawayWall(w, h, pos, rotY, rotX, outwardNormal, baseGlassOp = 0.09, baseEdgeOp = 0.55) {
+      const grp = new THREE.Group();
+      const gMat = new THREE.MeshStandardMaterial({
+        color: 0x102742,
+        emissive: 0x06182c,
+        emissiveIntensity: 0.35,
+        roughness: 0.35,
+        metalness: 0.25,
+        transparent: true,
+        opacity: baseGlassOp,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const eMat = new THREE.LineBasicMaterial({
+        color: 0x22D3EE,
+        transparent: true,
+        opacity: baseEdgeOp,
+      });
+      const geo = new THREE.PlaneGeometry(w, h);
+      const m = new THREE.Mesh(geo, gMat);
+      m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), eMat));
+      grp.add(m);
+      grp.position.set(...pos);
+      grp.rotation.y = rotY;
+      grp.rotation.x = rotX;
+      cabinRoot.add(grp);
+      cutawayWalls.push({ grp, gMat, eMat, normal: outwardNormal.clone().normalize(), baseGlassOp, baseEdgeOp });
+      return grp;
+    }
+
+    // 左壁 (-X), 右壁 (+X), 后壁 (+Z), 顶板 (+Y), 前左右门墙柱 (-Z)
+    addCutawayWall(CAR_D, CAR_H, [-CAR_W * 0.5, CAR_H * 0.5, 0], Math.PI * 0.5, 0, new THREE.Vector3(-1, 0, 0), 0.09, 0.55);
+    addCutawayWall(CAR_D, CAR_H, [CAR_W * 0.5, CAR_H * 0.5, 0], -Math.PI * 0.5, 0, new THREE.Vector3(1, 0, 0), 0.09, 0.55);
+    addCutawayWall(CAR_W, CAR_H, [0, CAR_H * 0.5, CAR_D * 0.5], 0, 0, new THREE.Vector3(0, 0, 1), 0.10, 0.58);
+    addCutawayWall(CAR_W, CAR_D, [0, CAR_H, 0], 0, Math.PI * 0.5, new THREE.Vector3(0, 1, 0), 0.07, 0.42);
+    const sideWallW = (CAR_W - DOOR_W) * 0.5; // 0.35m
+    addCutawayWall(sideWallW, CAR_H, [-CAR_W * 0.5 + sideWallW * 0.5, CAR_H * 0.5, -CAR_D * 0.5], 0, 0, new THREE.Vector3(0, 0, -1), 0.12, 0.65);
+    addCutawayWall(sideWallW, CAR_H, [CAR_W * 0.5 - sideWallW * 0.5, CAR_H * 0.5, -CAR_D * 0.5], 0, 0, new THREE.Vector3(0, 0, -1), 0.12, 0.65);
+    // 前门楣 (Y ∈ [2.05, 2.30])
+    const lintelGrp = addCutawayWall(DOOR_W, 0.25, [0, 2.175, -CAR_D * 0.5], 0, 0, new THREE.Vector3(0, 0, -1), 0.14, 0.72);
+    core.registerProximityFadeObject(lintelGrp, new THREE.Vector3(0, 2.175, -CAR_D * 0.5), { fadeStart: 2.0, fadeEnd: 1.1, rayClearRadius: 0.75 });
+
+    // 前侧中分双开透明蓝图电梯门 (每扇宽 0.45m × 高 2.05m)
+    const doorLeafW = DOOR_W * 0.5;
+    const doorH = 2.05;
+    const doorMat = new THREE.MeshStandardMaterial({
+      color: 0x163858,
+      emissive: 0x082034,
+      emissiveIntensity: 0.40,
+      roughness: 0.32,
+      metalness: 0.50,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    const doorEdgeMat = new THREE.LineBasicMaterial({ color: 0x38BDF8, transparent: true, opacity: 0.88 });
+    function makeDoorLeaf() {
+      const geo = new THREE.BoxGeometry(doorLeafW, doorH, 0.032);
+      const m = new THREE.Mesh(geo, doorMat);
+      m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), doorEdgeMat));
+      m.position.y = doorH * 0.5;
+      m.position.z = -CAR_D * 0.5;
+      cabinRoot.add(m);
+      return m;
+    }
+    const doorLeft = makeDoorLeaf();
+    const doorRight = makeDoorLeaf();
+
+    // B 组车体卡门猩红 3D 传感器告警框
+    const jamAlertBox = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(0.62, 1.15, 0.36)),
+      new THREE.LineBasicMaterial({ color: PALETTE.HERO_CRIMSON_HDR.clone(), transparent: true, opacity: 0.95 })
+    );
+    jamAlertBox.position.set(0.16, 0.58, -CAR_D * 0.5);
+    jamAlertBox.visible = false;
+    cabinRoot.add(jamAlertBox);
+
+    // 前左操纵盘 (COP)：精致贴边内嵌前左门柱，绝不漂浮遮挡中央视线
+    const copGrp = new THREE.Group();
+    copGrp.position.set(-CAR_W * 0.5 + 0.14, 1.18, -CAR_D * 0.5 + 0.018);
+    const copPlateMat = new THREE.MeshStandardMaterial({
+      color: 0x10243C, roughness: 0.4, metalness: 0.6, transparent: true, opacity: 0.65,
+    });
+    const copPlate = new THREE.Mesh(
+      new THREE.BoxGeometry(0.13, 0.38, 0.018),
+      copPlateMat
+    );
+    copPlate.add(new THREE.LineSegments(new THREE.EdgesGeometry(copPlate.geometry), new THREE.LineBasicMaterial({ color: 0x38BDF8, transparent: true, opacity: 0.72 })));
+    copGrp.add(copPlate);
+    const copBtns = [];
+    const copBtnMeshes = [];
+    for (let bi = 0; bi < 8; bi++) {
+      const col = bi % 2;
+      const row = Math.floor(bi / 2);
+      const bMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.45, 0.60) });
+      const bMesh = new THREE.Mesh(new THREE.BoxGeometry(0.030, 0.030, 0.012), bMat);
+      bMesh.position.set(col === 0 ? -0.026 : 0.026, -0.105 + row * 0.068, 0.012);
+      copGrp.add(bMesh);
+      copBtns.push(bMat);
+      copBtnMeshes.push(bMesh);
+    }
+    // 2F 发光键表面冷青触键涟漪环（IK 手掌按到按钮瞬间激活扩散高亮！）
+    const copRippleMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.18, 1.55, 1.85),
+      transparent: true,
+      opacity: 0.0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const copRippleRing = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.032, 32), copRippleMat);
+    copRippleRing.position.set(
+      copBtnMeshes[1].position.x,
+      copBtnMeshes[1].position.y,
+      copBtnMeshes[1].position.z + 0.010
+    );
+    copRippleRing.visible = false;
+    copGrp.add(copRippleRing);
+    cabinRoot.add(copGrp);
+
+    function get2FButtonWorldPos() {
+      copGrp.updateMatrixWorld(true);
+      const p = new THREE.Vector3(0, 0, 0.012);
+      copBtnMeshes[1].localToWorld(p);
+      return p;
+    }
+
+    // =========================================================================
+    // 4. 中外通吃紧凑型两轮 E-Bike + 可拆卸锂电池包 (支持 GLB 自动替换槽)
+    // =========================================================================
+    function buildCompactEbike3D() {
+      const root = new THREE.Group();
+      const chassisPivot = new THREE.Group();
+      root.add(chassisPivot);
+
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: 0x132B47, emissive: 0x07182C, emissiveIntensity: 0.48,
+        roughness: 0.62, metalness: 0.45, transparent: true, opacity: 0.86,
+      });
+      const wireMat = new THREE.LineBasicMaterial({ color: new THREE.Color(0.16, 0.86, 1.15), transparent: true, opacity: 0.94 });
+      const tireMat = new THREE.MeshStandardMaterial({ color: 0x0B121F, roughness: 0.88, metalness: 0.12 });
+      const rimMat = new THREE.LineBasicMaterial({ color: 0x38BDF8 });
+
+      // 两轮窄胎（紧凑两轮 E-Bike，绝非重型外卖大踏板）
+      for (const wx of [-0.42, 0.42]) {
+        const wGrp = new THREE.Group();
+        wGrp.position.set(wx, 0.27, 0);
+        const tire = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.038, 10, 24), tireMat);
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(0.20, 0.012, 6, 20), new THREE.MeshBasicMaterial({ color: 0x22D3EE }));
+        wGrp.add(tire, rim);
+        for (let si = 0; si < 4; si++) {
+          const sp = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.012, 0.012), new THREE.MeshBasicMaterial({ color: 0x167896 }));
+          sp.rotation.z = (si / 4) * Math.PI;
+          wGrp.add(sp);
+        }
+        chassisPivot.add(wGrp);
+      }
+
+      // 轻量化菱形车架 + 前叉 + 直车把 + 车座
+      function addTube(p0, p1, r = 0.022) {
+        const v0 = new THREE.Vector3(...p0), v1 = new THREE.Vector3(...p1);
+        const dir = v1.clone().sub(v0);
+        const len = dir.length();
+        const geo = new THREE.CylinderGeometry(r, r, len, 8);
+        const m = new THREE.Mesh(geo, frameMat);
+        m.position.copy(v0).addScaledVector(dir, 0.5);
+        m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+        m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 24), wireMat));
+        chassisPivot.add(m);
+      }
+      addTube([-0.42, 0.27, 0], [-0.05, 0.30, 0], 0.020);
+      addTube([-0.42, 0.27, 0], [-0.14, 0.68, 0], 0.018);
+      addTube([-0.05, 0.30, 0], [-0.14, 0.78, 0], 0.022);
+      addTube([-0.05, 0.30, 0], [0.28, 0.68, 0], 0.026); // 下管承载电池
+      addTube([-0.14, 0.68, 0], [0.28, 0.72, 0], 0.020);
+      addTube([0.42, 0.27, 0], [0.25, 0.96, 0], 0.022);  // 前叉立管
+      addTube([0.25, 0.96, -0.26], [0.25, 0.96, 0.26], 0.016); // 直车把
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.055, 0.13), frameMat);
+      seat.position.set(-0.16, 0.82, 0);
+      seat.add(new THREE.LineSegments(new THREE.EdgesGeometry(seat.geometry), wireMat));
+      chassisPivot.add(seat);
+
+      // 核心可拆卸锂电池包（高亮橙黄/猩红起火源头）
+      const battMat = new THREE.MeshStandardMaterial({
+        color: 0x3b181c, emissive: 0xff6a1a, emissiveIntensity: 1.0,
+        roughness: 0.45, metalness: 0.35,
+      });
+      const battGeo = new THREE.BoxGeometry(0.30, 0.14, 0.15);
+      const batt = new THREE.Mesh(battGeo, battMat);
+      batt.position.set(0.08, 0.49, 0);
+      batt.rotation.z = 0.62;
+      batt.add(new THREE.LineSegments(
+        new THREE.EdgesGeometry(battGeo),
+        new THREE.LineBasicMaterial({ color: new THREE.Color(1.75, 1.30, 0.25) })
+      ));
+      chassisPivot.add(batt);
+
+      return { root, chassisPivot, wireMat, battMat, usingGlb: false };
+    }
+
+    const ebikeAsset = await loadBlueprintAsset('ebike', buildCompactEbike3D, {
+      isHero: true,
+      modelsBaseUrl: MODELS_BASE,
+      targetLength: 1.32,
+    });
+    const ebBaseX = simToWorldX(1.25);
+    const ebBaseZ = simToWorldZ(0.45);
+    ebikeAsset.root.position.set(ebBaseX, 0, ebBaseZ);
+    ebikeAsset.root.rotation.y = Math.PI * 0.62;
+    cabinRoot.add(ebikeAsset.root);
+
+    // =========================================================================
+    // 5. 工业碰撞假人级全息人体（调用公共底座 createBlueprintHuman：实芯+菲涅尔光+2-Bone IK）
+    // =========================================================================
+    const heroHuman = createBlueprintHuman({ role: 'hero' });
+    const peer2Human = createBlueprintHuman({ role: 'bystander' });
+    const peer3Human = createBlueprintHuman({ role: 'bystander' });
+    cabinRoot.add(heroHuman.root, peer2Human.root, peer3Human.root);
+
+    // 4K 封面剧照专用第二人影（直立遇险红影 + 门缝贴地青绿逃生箭头，仅 cover_still 模式可见）
+    const coverStandingVictim = createBlueprintHuman({ role: 'hero' });
+    coverStandingVictim.root.visible = false;
+    cabinRoot.add(coverStandingVictim.root);
+
+    const coverEscapeArrow = new THREE.Group();
+    const arrMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.14, 1.05, 0.82),
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const arrEdgeMat = new THREE.LineBasicMaterial({ color: 0x6EE7B7, transparent: true, opacity: 0.95 });
+    const arrShaftGeo = new THREE.BoxGeometry(0.15, 0.022, 0.76);
+    const arrShaft = new THREE.Mesh(arrShaftGeo, arrMat);
+    arrShaft.add(new THREE.LineSegments(new THREE.EdgesGeometry(arrShaftGeo), arrEdgeMat));
+    arrShaft.position.set(-0.04, 0.06, -1.04);
+    const arrHeadGeo = new THREE.ConeGeometry(0.22, 0.36, 3);
+    arrHeadGeo.rotateX(-Math.PI * 0.5);
+    const arrHead = new THREE.Mesh(arrHeadGeo, arrMat);
+    arrHead.add(new THREE.LineSegments(new THREE.EdgesGeometry(arrHeadGeo), arrEdgeMat));
+    arrHead.position.set(-0.04, 0.06, -1.56);
+    coverEscapeArrow.add(arrShaft, arrHead);
+    coverEscapeArrow.visible = false;
+    cabinRoot.add(coverEscapeArrow);
+
+    // =========================================================================
+    // 6. 3D 双区体积烟层 + 泄压白烟粒子 + 分层半透明射流火焰 + 360 枚弹跳火花
+    // =========================================================================
+    // 6A) 3D 体积猩红毒烟层（从 2.30m 严格下压至 z_int(t) + 发光猩红四壁分界环）
+    const smokeBoxMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.95, 0.14, 0.28),
+      transparent: true,
+      opacity: 0.18,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const smokeVolumeBox = new THREE.Mesh(new THREE.BoxGeometry(CAR_W - 0.03, 1.0, CAR_D - 0.03), smokeBoxMat);
+    cabinRoot.add(smokeVolumeBox);
+
+    // 内部 3 层半透明烟云切片增加 3D 体积厚重感
+    const smokeSlices = [];
+    for (let si = 0; si < 3; si++) {
+      const sMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.92, 0.16, 0.30),
+        transparent: true,
+        opacity: 0.12,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const sm = new THREE.Mesh(new THREE.PlaneGeometry(CAR_W - 0.04, CAR_D - 0.04), sMat);
+      sm.rotation.x = -Math.PI * 0.5;
+      cabinRoot.add(sm);
+      smokeSlices.push({ mesh: sm, mat: sMat, frac: (si + 1) / 4.0 });
+    }
+
+    // 烟层下沿环绕轿厢四壁的发光猩红水平分界环
+    const hw = CAR_W * 0.5 - 0.015, hd = CAR_D * 0.5 - 0.015;
+    const ringPts = [
+      new THREE.Vector3(-hw, 0, -hd), new THREE.Vector3(hw, 0, -hd),
+      new THREE.Vector3(hw, 0, -hd),  new THREE.Vector3(hw, 0, hd),
+      new THREE.Vector3(hw, 0, hd),   new THREE.Vector3(-hw, 0, hd),
+      new THREE.Vector3(-hw, 0, hd),  new THREE.Vector3(-hw, 0, -hd),
+    ];
+    const smokeRingMat = new THREE.LineBasicMaterial({ color: new THREE.Color(1.65, 0.22, 0.38), transparent: true, opacity: 0.96 });
+    const smokeRing = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ringPts), smokeRingMat);
+    cabinRoot.add(smokeRing);
+
+    // 6B) 泄压白烟粒子流 (80 团半透明冷白软雾)
+    function makeSoftSmokeTex() {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const g = c.getContext('2d');
+      const rg = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+      rg.addColorStop(0.0, 'rgba(225, 240, 255, 0.85)');
+      rg.addColorStop(0.45, 'rgba(180, 208, 232, 0.42)');
+      rg.addColorStop(1.0, 'rgba(140, 175, 210, 0.0)');
+      g.fillStyle = rg;
+      g.fillRect(0, 0, 64, 64);
+      return new THREE.CanvasTexture(c);
+    }
+    const N_VENT = 90;
+    const ventRand = mulberry32(70711);
+    const ventSeeds = Array.from({ length: N_VENT }, () => ({
+      phase: ventRand(),
+      spd: 0.45 + ventRand() * 0.65,
+      ang: (ventRand() - 0.5) * 1.4,
+      rad: 0.12 + ventRand() * 0.48,
+    }));
+    const ventPos = new Float32Array(N_VENT * 3);
+    const ventCol = new Float32Array(N_VENT * 3);
+    const ventGeo = new THREE.BufferGeometry();
+    ventGeo.setAttribute('position', new THREE.BufferAttribute(ventPos, 3));
+    ventGeo.setAttribute('color', new THREE.BufferAttribute(ventCol, 3));
+    const ventPoints = new THREE.Points(
+      ventGeo,
+      new THREE.PointsMaterial({
+        size: 0.42,
+        map: makeSoftSmokeTex(),
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      })
+    );
+    cabinRoot.add(ventPoints);
+
+    // 6C) 定向射流火焰（三层嵌套羽化渐变半透明圆锥，炽热通透绝不发白死硬遮人！）
+    function makeJetFlameTex() {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 256;
+      const g = c.getContext('2d');
+      // 垂直方向：底部喷口高能亮芯 -> 中部橙红炽焰 -> 顶部尾焰自然羽化消散
+      const lg = g.createLinearGradient(0, 256, 0, 0);
+      lg.addColorStop(0.00, 'rgba(255, 255, 235, 0.96)');
+      lg.addColorStop(0.20, 'rgba(255, 200, 95, 0.85)');
+      lg.addColorStop(0.55, 'rgba(255, 92, 34, 0.52)');
+      lg.addColorStop(0.82, 'rgba(220, 28, 56, 0.18)');
+      lg.addColorStop(1.00, 'rgba(180, 12, 36, 0.00)');
+      g.fillStyle = lg;
+      g.fillRect(0, 0, 128, 256);
+      const tex = new THREE.CanvasTexture(c);
+      tex.needsUpdate = true;
+      return tex;
+    }
+    const jetFlameTex = makeJetFlameTex();
+    const jetGrp = new THREE.Group();
+    jetGrp.position.set(ebBaseX - 0.05, 0.54, ebBaseZ + 0.04);
+    const jetDir = new THREE.Vector3(-0.78, 0.30, 0.55).normalize();
+    jetGrp.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), jetDir);
+    const jetCones = [];
+    for (const [rBase, len, col, op] of [
+      [0.36, 1.18, new THREE.Color(1.25, 0.20, 0.28), 0.24],
+      [0.23, 0.86, new THREE.Color(1.45, 0.52, 0.14), 0.34],
+      [0.11, 0.52, new THREE.Color(1.65, 1.15, 0.38), 0.46],
+    ]) {
+      const cg = new THREE.ConeGeometry(rBase, len, 20, 1, true);
+      cg.translate(0, len * 0.5, 0);
+      cg.rotateX(Math.PI);
+      cg.translate(0, len, 0);
+      const cm = new THREE.MeshBasicMaterial({
+        map: jetFlameTex,
+        color: col,
+        transparent: true,
+        opacity: op,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(cg, cm);
+      jetGrp.add(mesh);
+      jetCones.push({ mesh, mat: cm, baseOp: op });
+    }
+    jetGrp.visible = false;
+    cabinRoot.add(jetGrp);
+
+    // 6D) 加密 3D 轿厢壁/地板弹跳火花粒子系统 (360 枚确定性弹射火花)
+    const N_SPARKS = 360;
+    const spRand = mulberry32(70799);
+    const sparkDefs = Array.from({ length: N_SPARKS }, () => {
+      const th = spRand() * Math.PI * 2;
+      const spread = spRand() * 0.68;
+      // 围绕 jetDir 锥形高速喷出
+      const dir = jetDir.clone()
+        .add(new THREE.Vector3(Math.cos(th) * spread, (spRand() - 0.3) * 0.65, Math.sin(th) * spread))
+        .normalize();
+      return {
+        phase: spRand(),
+        life: 0.35 + spRand() * 0.55,
+        spd: 2.2 + spRand() * 4.4,
+        dir,
+        hot: spRand(),
+      };
+    });
+    const spLinePos = new Float32Array(N_SPARKS * 6);
+    const spLineCol = new Float32Array(N_SPARKS * 6);
+    const spPtPos = new Float32Array(N_SPARKS * 3);
+    const spPtCol = new Float32Array(N_SPARKS * 3);
+    const spLineGeo = new THREE.BufferGeometry();
+    spLineGeo.setAttribute('position', new THREE.BufferAttribute(spLinePos, 3));
+    spLineGeo.setAttribute('color', new THREE.BufferAttribute(spLineCol, 3));
+    const spLines = new THREE.LineSegments(
+      spLineGeo,
+      new THREE.LineBasicMaterial({ vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false })
+    );
+    const spPtGeo = new THREE.BufferGeometry();
+    spPtGeo.setAttribute('position', new THREE.BufferAttribute(spPtPos, 3));
+    spPtGeo.setAttribute('color', new THREE.BufferAttribute(spPtCol, 3));
+    const spPts = new THREE.Points(
+      spPtGeo,
+      new THREE.PointsMaterial({
+        size: 0.11,
+        map: getSharedSparkDotTexture(),
+        vertexColors: true,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+      })
+    );
+    cabinRoot.add(spLines, spPts);
+
+    function evalBouncingSpark(def, age, srcX, srcY, srcZ) {
+      // 解析弹跳轨迹（撞轿厢地板 Y=0.025 与四壁 |X|=0.77, |Z|=0.72 反弹）
+      let x = srcX + def.dir.x * def.spd * age;
+      let z = srcZ + def.dir.z * def.spd * age;
+      let y = srcY + def.dir.y * def.spd * age - 4.8 * age * age;
+      // 地板反弹
+      if (y < 0.025) {
+        const over = 0.025 - y;
+        y = 0.025 + Math.abs(Math.sin(over * 6.5)) * 0.24 * Math.exp(-age * 1.8);
+      }
+      if (y > CAR_H - 0.04) y = CAR_H - 0.04 - (y - (CAR_H - 0.04)) * 0.5;
+      // 左右与前后轿壁弹性折返
+      const bx = CAR_W * 0.5 - 0.04;
+      const bz = CAR_D * 0.5 - 0.04;
+      if (x < -bx) x = -bx + (-bx - x) * 0.65;
+      if (x > bx) x = bx - (x - bx) * 0.65;
+      if (z < -bz) z = -bz + (-bz - z) * 0.65;
+      if (z > bz) z = bz - (z - bz) * 0.65;
+      return [x, y, z];
+    }
+
+    function updateFireAndSmoke3D(sim, tAnim, bikeX, bikeZ) {
+      const simT = sim.t_sim;
+      // 1) 3D 体积烟层沉降 (2.30m -> z_int)
+      const zInt = clamp(sim.zi, 0.20, CAR_H);
+      const smokeH = Math.max(0.02, CAR_H - zInt);
+      const heatU = clamp((sim.tu - 40.0) / 400.0, 0, 1);
+
+      smokeVolumeBox.scale.y = smokeH;
+      smokeVolumeBox.position.set(0, zInt + smokeH * 0.5, 0);
+      smokeBoxMat.color.setRGB(lerp(0.60, 1.05, heatU), lerp(0.72, 0.12, heatU), lerp(0.84, 0.24, heatU));
+      smokeBoxMat.opacity = clamp(0.05 + 0.10 * heatU + (smokeH / CAR_H) * 0.04, 0.04, 0.16);
+
+      for (const sl of smokeSlices) {
+        sl.mesh.position.set(0, zInt + smokeH * sl.frac, 0);
+        sl.mat.color.copy(smokeBoxMat.color);
+        sl.mat.opacity = smokeBoxMat.opacity * 0.52;
+      }
+      smokeRing.position.y = zInt;
+      smokeRingMat.color.setRGB(lerp(0.55, 1.80, heatU), lerp(0.85, 0.20, heatU), lerp(0.95, 0.36, heatU));
+      smokeRing.visible = smokeH > 0.06;
+
+      // 2) 泄压白烟粒子流
+      const ventOn = simT >= 0.02;
+      ventPoints.visible = ventOn;
+      if (ventOn) {
+        const whiteIntensity = clamp(simT / Math.max(T_IGN, 1.0), 0.25, 1.0);
+        for (let i = 0; i < N_VENT; i++) {
+          const d = ventSeeds[i];
+          const u = (tAnim * d.spd + d.phase) % 1.0;
+          const vx = clamp(bikeX - 0.04 + Math.cos(d.ang + 2.4) * d.rad * u * 1.4, -0.74, 0.74);
+          const vy = clamp(0.50 + u * (CAR_H - 0.58), 0.45, CAR_H - 0.06);
+          const vz = clamp(bikeZ + Math.sin(d.ang + 2.4) * d.rad * u * 1.2, -0.70, 0.70);
+          ventPos[i * 3 + 0] = vx;
+          ventPos[i * 3 + 1] = vy;
+          ventPos[i * 3 + 2] = vz;
+          const fade = Math.sin(u * Math.PI) * whiteIntensity;
+          // 爆燃后白烟微染橙红火光
+          ventCol[i * 3 + 0] = lerp(0.88, 1.15, heatU) * fade;
+          ventCol[i * 3 + 1] = lerp(0.94, 0.48, heatU) * fade;
+          ventCol[i * 3 + 2] = lerp(1.00, 0.52, heatU) * fade;
+        }
+        ventGeo.attributes.position.needsUpdate = true;
+        ventGeo.attributes.color.needsUpdate = true;
+      }
+
+      // 3) 爆燃定向射流火焰 + 加密 3D 弹跳火花
+      const ignActive = simT > T_IGN && sim.rj > 0.04;
+      jetGrp.visible = ignActive;
+      spLines.visible = ignActive;
+      spPts.visible = ignActive;
+
+      if (ignActive) {
+        jetGrp.position.set(bikeX - 0.05, 0.54, bikeZ + 0.04);
+        const jetScale = clamp(sim.rj / 1.12, 0.22, 1.18);
+        const pulse = 1.0 + 0.09 * Math.sin(tAnim * 31.0);
+        jetGrp.scale.set(jetScale * (0.94 + 0.06 * pulse), jetScale * pulse, jetScale * (0.94 + 0.06 * pulse));
+
+        firePointLight.position.set(bikeX - 0.16, 0.72, bikeZ + 0.14);
+        firePointLight.intensity = (3.8 + 1.4 * Math.sin(tAnim * 47.0)) * jetScale;
+
+        for (let i = 0; i < N_SPARKS; i++) {
+          const d = sparkDefs[i];
+          const u = (tAnim / d.life + d.phase) % 1.0;
+          const age = u * d.life;
+          const prevAge = Math.max(0, age - 0.024);
+          const [x, y, z] = evalBouncingSpark(d, age, bikeX - 0.04, 0.52, bikeZ + 0.04);
+          const [px, py, pz] = evalBouncingSpark(d, prevAge, bikeX - 0.04, 0.52, bikeZ + 0.04);
+          const fade = Math.max(0, 1.0 - u);
+          const r = 2.6 * fade;
+          const g = (d.hot > 0.4 ? 1.85 : 0.95) * fade;
+          const b = (d.hot > 0.75 ? 0.75 : 0.15) * fade;
+
+          spLinePos[i * 6 + 0] = px; spLinePos[i * 6 + 1] = py; spLinePos[i * 6 + 2] = pz;
+          spLinePos[i * 6 + 3] = x;  spLinePos[i * 6 + 4] = y;  spLinePos[i * 6 + 5] = z;
+          spLineCol[i * 6 + 0] = r * 0.45; spLineCol[i * 6 + 1] = g * 0.35; spLineCol[i * 6 + 2] = b * 0.2;
+          spLineCol[i * 6 + 3] = r;        spLineCol[i * 6 + 4] = g;        spLineCol[i * 6 + 5] = b;
+
+          spPtPos[i * 3 + 0] = x; spPtPos[i * 3 + 1] = y; spPtPos[i * 3 + 2] = z;
+          spPtCol[i * 3 + 0] = r; spPtCol[i * 3 + 1] = g; spPtCol[i * 3 + 2] = b;
+        }
+        spLineGeo.attributes.position.needsUpdate = true;
+        spLineGeo.attributes.color.needsUpdate = true;
+        spPtGeo.attributes.position.needsUpdate = true;
+        spPtGeo.attributes.color.needsUpdate = true;
+      } else {
+        firePointLight.intensity = 0.0;
+      }
+    }
+
+    function updateWallCutaway(camPos) {
+      // 面向摄像机一侧的轿厢壁自动透明淡出，确保任意 360° 机位绝不遮挡内部人物、火源与烟层！
+      const toCam = camPos.clone().normalize();
+      for (const w of cutawayWalls) {
+        const d = w.normal.dot(toCam);
+        const fade = d > 0.12 ? (1.0 - smoothstep((d - 0.12) / 0.38)) : 1.0;
+        w.gMat.opacity = lerp(0.012, w.baseGlassOp, fade);
+        w.eMat.opacity = lerp(0.10, w.baseEdgeOp, fade);
+      }
+    }
+
+    function applyCabinAndActors(sim, tAnim) {
+      // 1) 中分电梯门开合
+      const halfGap = clamp(sim.dg, 0, DOOR_W) * 0.5;
+      doorLeft.position.x = -(doorLeafW * 0.5 + halfGap);
+      doorRight.position.x = +(doorLeafW * 0.5 + halfGap);
+      doorEdgeMat.color.setHex(sim.dg >= 0.45 ? 0x34D399 : 0x38BDF8);
+
+      // 2) COP 按钮点亮状态
+      const copLit = sim.stopFloor < SIM_DATA.meta.hero_target_floor;
+      for (let bi = 0; bi < copBtns.length; bi++) {
+        const lit = copLit && (sim.group === 'D' ? bi < 6 : bi === 1);
+        if (lit) {
+          const glow = 1.45 + 0.35 * Math.sin(tAnim * 12.0 + bi);
+          copBtns[bi].color.setRGB(0.15 * glow, 1.35 * glow, 0.95 * glow);
+        } else {
+          copBtns[bi].color.setRGB(0.18, 0.34, 0.48);
+        }
+      }
+
+      // 3) E-Bike 位置（B 组拖拽推车卡门动画 + 猩红告警框）
+      let bikeShift = 0.0;
+      if (sim.group === 'B' && sim.t_sim >= 1.4) {
+        bikeShift = clamp((sim.t_sim - 1.4) / 2.0, 0, 1);
+      }
+      const bikeX = lerp(ebBaseX, 0.16, bikeShift);
+      const bikeZ = lerp(ebBaseZ, -CAR_D * 0.5 + 0.06, bikeShift);
+      ebikeAsset.root.position.set(bikeX, 0, bikeZ);
+      ebikeAsset.root.rotation.y = Math.PI * 0.62 + bikeShift * 0.55;
+      ebikeAsset.root.rotation.z = bikeShift * 0.42; // 车把倾倒卡入电梯门缝轨道！
+      if (ebikeAsset.battMat) {
+        ebikeAsset.battMat.emissiveIntensity = sim.t_sim >= T_IGN ? (2.2 + 0.7 * Math.sin(tAnim * 28.0)) : 0.85;
+      }
+      jamAlertBox.visible = Boolean(sim.doorJammed && sim.t_sim >= 2.8);
+      if (jamAlertBox.visible) {
+        jamAlertBox.material.opacity = 0.45 + 0.55 * Math.abs(Math.sin(tAnim * 12.0));
+      }
+
+      // 4) 3 名工业全息假人更新（含 2-Bone 解析 IK 精准拍 2F 键 + 冷青触键涟漪 + 口鼻预警环）
+      let heroPose = 'stand';
+      if (sim.st === 2) heroPose = 'collapsed';
+      else if (sim.zh <= 0.82 || sim.pos === 3) heroPose = 'crouch_shield';
+      else if (sim.pos === 1) heroPose = 'press_button';
+      else if (sim.pos === 2) heroPose = 'push_bike';
+      else if (sim.pos === 4) heroPose = 'walk';
+
+      const btn2FW = get2FButtonWorldPos();
+      let hx = simToWorldX(sim.px);
+      let hz = simToWorldZ(sim.py);
+      let hRotY = Math.atan2(Math.cos(sim.fac), Math.sin(sim.fac));
+
+      // 拍键动作时平滑贴近至 COP 面板黄金臂长区内，面向按钮，令 2-Bone 解析 IK 自然屈肘精准触键！
+      if (heroPose === 'press_button') {
+        // 位于 COP 右后方舒适臂长位置，右肩距 2F 按钮 ~0.44m，侧面机位清晰露出整个屈肘 IK 触键动作！
+        hx = btn2FW.x + 0.24;
+        hz = btn2FW.z + 0.45;
+        hRotY = Math.atan2(btn2FW.x - hx, btn2FW.z - hz);
+      }
+
+      const smokeEngulfed = sim.zi <= sim.zh + 0.02;
+      const dangerMix = sim.st === 2
+        ? 1.0
+        : clamp(Math.max((sim.ft - 0.18) / 0.65, smokeEngulfed ? 0.72 : 0.0), 0, 1);
+
+      const heroRes = heroHuman.setPose({
+        x: hx,
+        z: hz,
+        rotY: hRotY,
+        pose: heroPose,
+        zHead: sim.zh,
+        smokeInterfaceY: sim.zi,
+        dangerMix,
+        tAnim,
+        buttonWorldPos: heroPose === 'press_button' ? btn2FW : null,
+        coverMouth: heroPose === 'stand' && sim.t_sim >= 1.2,
+        showBreathRing: true,
+      });
+
+      // 按钮冷青触键涟漪特效
+      if (heroPose === 'press_button' && heroRes.buttonTouching) {
+        copRippleRing.visible = true;
+        const rp = (tAnim * 4.5) % 1.0;
+        copRippleRing.scale.setScalar(0.85 + rp * 2.2);
+        copRippleMat.opacity = (1.0 - rp) * 0.92;
+      } else {
+        copRippleRing.visible = false;
+      }
+
+      // 压暗背景配角剪影（自然直立，绝不与主角抢戏）
+      peer2Human.setPose({
+        x: simToWorldX(sim.p2x),
+        z: simToWorldZ(sim.p2y),
+        rotY: Math.PI,
+        pose: 'stand',
+        zHead: 1.55,
+        tAnim: tAnim + 0.7,
+        coverMouth: sim.t_sim >= 1.8,
+        showBreathRing: false,
+      });
+      peer3Human.setPose({
+        x: simToWorldX(sim.p3x),
+        z: simToWorldZ(sim.p3y),
+        rotY: Math.PI,
+        pose: 'stand',
+        zHead: 1.55,
+        tAnim: tAnim + 1.5,
+        coverMouth: sim.t_sim >= 2.2,
+        showBreathRing: false,
+      });
+
+      // 5) 烟层、白烟、射流火焰与弹跳火花
+      updateFireAndSmoke3D(sim, tAnim, bikeX, bikeZ);
+    }
+
+    // =========================================================================
+    // 7. 4 幕 3D 电影分镜调度（精确对齐 ZH/EN 原音轨与 0.58s 硬切空暴击点）
+    // =========================================================================
+    function findHardsubText(cues, tg) {
+      for (let i = 0; i < cues.length; i++) {
+        if (tg >= cues[i].start && tg <= cues[i].end) return cues[i].text;
+      }
+      return '';
+    }
+
+    function evalHitStopPulse(tg, tEvent, hold = 0.12, rec = 0.30) {
+      const dt = tg - tEvent;
+      if (dt < 0 || dt > hold + rec) return { lag: 0, imp: 0 };
+      if (dt <= hold) return { lag: dt * 0.92, imp: 1.0 };
+      const u = (dt - hold) / rec;
+      return { lag: hold * 0.92 * (1.0 - u), imp: Math.exp(-u * 4.5) * 0.85 };
+    }
+
+    function evaluateCinemaFrame(fi) {
+      const tg = fi / FPS;
+      const S = EP07_HUD_STRINGS[hud.lang];
+      const acts = {};
+      for (const a of TIMELINE.acts) acts[a.act] = a;
+      const s01 = acts.S01, s02 = acts.S02, s03 = acts.S03, s04 = acts.S04;
+      const a2 = s02.anchors_local, a3 = s03.anchors_local, a4 = s04.anchors_local;
+
+      let group = 'A';
+      let simT = 0;
+      let camPos = new THREE.Vector3(-2.35, 2.75, -2.55);
+      let camLook = new THREE.Vector3(0.05, 0.92, 0.05);
+      let hitImp = 0.0;
+      let shake = 0.0;
+      let bannerText = '';
+      let bannerColor = '#38BDF8';
+      let calloutText = '';
+      let calloutColor = '#FF4D6D';
+      let showModelRef = false;
+      let highlightProfile = false;
+      let highlightGolden = false;
+      let cliffMode = false;
+      let cliffProg = 0, show3s = false, show5s = false, showMantra = false;
+
+      if (tg < s01.end_s) {
+        // ===== S01 (0:00 ~ 11.12s ZH / 11.60s EN): 35° 斜俯视密闭窒息钩子 =====
+        const tl = tg - s01.start_s;
+        group = 'A';
+        simT = tl < 2.2 ? lerp(0.0, 3.35, tl / 2.2) : lerp(3.35, 6.2, (tl - 2.2) / Math.max(0.5, s01.dur_s - 2.2));
+        const u = clamp(tl / s01.dur_s, 0, 1);
+        const ang = lerp(-2.32, -1.78, smoothstep(u));
+        const rad = lerp(3.15, 3.65, smoothstep(u));
+        camPos.set(Math.cos(ang) * rad, lerp(2.65, 2.95, u), Math.sin(ang) * rad);
+        camLook.set(0.12, 0.92, -0.05);
+        if (tl > 1.8 && tl < 2.6) shake = 0.045 * (1.0 - Math.abs(tl - 2.15) / 0.45);
+        bannerText = tl < 2.2 ? S.actS01Vent : S.actS01Ign;
+        bannerColor = tl < 2.2 ? '#FACC15' : '#FF4D6D';
+        if (tl >= 6.0) { calloutText = S.actS01Hook; calloutColor = '#FACC15'; }
+      } else if (tg < s02.end_s) {
+        // ===== S02: Group A 缩角干等 + Group B 22° 俯冲推车卡门 =====
+        const tl = tg - s02.start_s;
+        showModelRef = tl <= 6.2;
+        const bSplit = a2.b_start;
+        if (tl < bSplit) {
+          group = 'A';
+          if (tl < a2.vent) simT = 0.0;
+          else if (tl < a2.ign) simT = lerp(0.0, 3.14, (tl - a2.vent) / Math.max(0.2, a2.ign - a2.vent));
+          else if (tl < a2.a_collapse) simT = lerp(3.14, 7.50, (tl - a2.ign) / Math.max(0.2, a2.a_collapse - a2.ign));
+          else simT = lerp(7.50, 10.6, clamp((tl - a2.a_collapse) / Math.max(1.0, bSplit - a2.a_collapse), 0, 1));
+
+          // 36° 斜俯视平滑推进锁死 Target #01 缩角落
+          const uA = clamp(tl / Math.max(1.0, bSplit), 0, 1);
+          camPos.set(lerp(-2.45, -1.95, smoothstep(uA)), lerp(2.85, 2.38, smoothstep(uA)), lerp(-2.55, -2.05, smoothstep(uA)));
+          camLook.set(lerp(-0.10, -0.32, uA), lerp(1.02, 0.78, uA), lerp(0.15, 0.35, uA));
+          if (Math.abs(tl - a2.ign) < 0.6) shake = 0.04 * (1 - Math.abs(tl - a2.ign) / 0.6);
+
+          bannerText = tl >= a2.a_collapse ? S.grpAFail : S.grpA;
+          bannerColor = tl >= a2.a_collapse ? '#FF3B5C' : '#FACC15';
+          if (tl >= a2.a_collapse) { calloutText = S.grpAStat; calloutColor = '#FF3B5C'; }
+        } else {
+          group = 'B';
+          const dtB = tl - bSplit;
+          const tColGlob = s02.start_s + a2.b_collapse;
+          const hs = evalHitStopPulse(tg, tColGlob, 0.12, 0.28);
+          hitImp = hs.imp;
+          const tlEff = tl - hs.lag;
+          if (tlEff < a2.b_jet) simT = lerp(0.0, 2.9, Math.max(0, dtB) / Math.max(0.3, a2.b_jet - bSplit));
+          else if (tlEff < a2.b_collapse) simT = lerp(2.9, 4.35, (tlEff - a2.b_jet) / Math.max(0.3, a2.b_collapse - a2.b_jet));
+          else simT = lerp(4.35, 7.6, clamp((tlEff - a2.b_collapse) / Math.max(1.0, s02.dur_s - a2.b_collapse), 0, 1));
+
+          // 22° 低俯冲机位拍上前推车 -> 车把卡门特写
+          if (tl < a2.b_jam) {
+            const uB = clamp((tl - bSplit) / Math.max(1.0, a2.b_jam - bSplit), 0, 1);
+            camPos.set(lerp(-2.25, -1.75, uB), lerp(1.62, 1.35, uB), lerp(-2.15, -2.05, uB));
+            camLook.set(0.18, 0.82, -0.18);
+          } else {
+            const uJ = clamp((tl - a2.b_jam) / Math.max(1.0, s02.dur_s - a2.b_jam), 0, 1);
+            camPos.set(lerp(-1.55, -0.95, uJ), lerp(1.42, 1.55, uJ), lerp(-2.45, -2.65, uJ));
+            camLook.set(0.12, 0.72, -0.68);
+          }
+          if (hitImp > 0.05) shake = 0.05 * hitImp;
+
+          bannerText = S.grpB;
+          bannerColor = tl >= a2.b_collapse ? '#FF3B5C' : '#FB923C';
+          if (tl >= a2.b_jam) { calloutText = S.grpBJam; calloutColor = '#FF3B5C'; }
+          else if (tl >= a2.b_collapse) { calloutText = S.grpBFail; calloutColor = '#FB923C'; }
+        }
+      } else if (tg < s03.end_s) {
+        // ===== S03: Group C 假生路反杀 — 1.55m 齐眼侧面透视 + 精准卡死原硬切空点 + 0.88s 惨案 =====
+        const tl = tg - s03.start_s;
+        group = 'C';
+        const tCutGlob = TIMELINE.bgm_cutout_global_s; // ZH @87.127s / EN @90.097s
+        const hs = evalHitStopPulse(tg, tCutGlob + 0.08, 0.12, 0.34);
+        hitImp = hs.imp;
+        const tlEff = tl - hs.lag;
+
+        if (tlEff < a3.c_btn) simT = lerp(0.0, 1.15, tlEff / Math.max(0.3, a3.c_btn));
+        else if (tlEff < a3.c_smoke) simT = lerp(1.15, 3.60, (tlEff - a3.c_btn) / Math.max(0.3, a3.c_smoke - a3.c_btn));
+        else if (tlEff < a3.c_collapse) simT = lerp(3.60, 5.37, (tlEff - a3.c_smoke) / Math.max(0.3, a3.c_collapse - a3.c_smoke));
+        else if (tlEff < a3.c_door_open) simT = lerp(5.37, 6.25, (tlEff - a3.c_collapse) / Math.max(0.3, a3.c_door_open - a3.c_collapse));
+        else simT = lerp(6.25, 8.2, clamp((tlEff - a3.c_door_open) / Math.max(1.0, s03.dur_s - a3.c_door_open), 0, 1));
+
+        highlightProfile = tl >= a3.c_smoke - 1.5;
+
+        // 机位演进：拍键 32° 俯视 -> 切入 1.55m 齐眼高侧面透视直拍毒烟压头 -> 倒地门前特写 -> 门滑开透青光
+        if (tl < a3.c_smoke - 2.0) {
+          const u = clamp(tl / Math.max(1.0, a3.c_smoke - 2.0), 0, 1);
+          camPos.set(lerp(-2.25, -2.55, u), lerp(2.25, 1.62, u), lerp(-2.25, -1.25, u));
+          camLook.set(-0.20, lerp(1.15, 1.48, u), -0.05);
+        } else if (tl < a3.c_collapse) {
+          // 极具窒息感的 1.55m 齐眼高侧面透视机位！
+          const u = clamp((tl - (a3.c_smoke - 2.0)) / Math.max(1.0, a3.c_collapse - (a3.c_smoke - 2.0)), 0, 1);
+          camPos.set(lerp(-2.55, -2.35, u), 1.55, lerp(-1.25, -0.35, u));
+          camLook.set(-0.28, 1.42, 0.16);
+        } else if (tl < a3.c_door_open) {
+          // 倒在距门一步处特写 + Hit-Stop 震动
+          camPos.set(-1.75, 1.28, -2.15);
+          camLook.set(-0.35, 0.42, 0.05);
+          if (hitImp > 0.05) shake = 0.055 * hitImp;
+        } else {
+          // 2F 门滑开透进清冷青色走廊光，展示 0.88 秒惨案
+          const u = clamp((tl - a3.c_door_open) / Math.max(1.0, s03.dur_s - a3.c_door_open), 0, 1);
+          camPos.set(lerp(-1.65, -1.25, smoothstep(u)), lerp(1.38, 1.88, smoothstep(u)), lerp(-2.35, -2.78, smoothstep(u)));
+          camLook.set(-0.18, 0.58, -0.25);
+        }
+
+        bannerText = tl >= a3.c_smoke ? S.grpCSmoke : S.grpC;
+        bannerColor = tl >= a3.c_smoke ? '#FF3B5C' : '#FACC15';
+        if (tl >= a3.c_miss - 0.2) { calloutText = S.grpCMiss; calloutColor = '#FF3B5C'; }
+        else if (tl >= a3.c_collapse) { calloutText = S.grpCFail; calloutColor = '#FF3B5C'; }
+      } else {
+        // ===== S04: 0.55m 贴地仰拍最高光镜头 + Group D 唯一生路 + 90 场延迟断崖 + 断电收尾 =====
+        const tl = tg - s04.start_s;
+        highlightProfile = true;
+        highlightGolden = true;
+
+        if (tl < a4.d_start) {
+          // 全片视觉最高光：丝滑俯冲压低至 0.55m 贴地仰拍机位，仰望头顶翻滚 451°C 猩红毒烟与脚下冷青清气！
+          group = 'D';
+          const u = clamp(tl / Math.max(1.0, a4.d_start), 0, 1);
+          simT = lerp(3.4, 7.2, u);
+          camPos.set(lerp(-2.35, -1.78, smoothstep(u)), lerp(1.25, 0.55, smoothstep(u)), lerp(-1.85, -1.45, smoothstep(u)));
+          camLook.set(0.05, lerp(1.05, 1.18, u), 0.12);
+          bannerText = S.grpDCrouch;
+          bannerColor = '#34D399';
+        } else if (tl < a4.cliff_start) {
+          group = 'D';
+          if (tl < a4.d_crouch) simT = lerp(0.0, 1.75, (tl - a4.d_start) / Math.max(0.3, a4.d_crouch - a4.d_start));
+          else if (tl < a4.d_door_open) simT = lerp(1.75, 6.25, (tl - a4.d_crouch) / Math.max(0.3, a4.d_door_open - a4.d_crouch));
+          else simT = lerp(6.25, 8.2, clamp((tl - a4.d_door_open) / Math.max(0.8, a4.cliff_start - a4.d_door_open), 0, 1));
+
+          if (simT < 6.0) {
+            // 0.55m~0.85m 低姿仰拍紧贴 D 组背对蜷缩
+            const u = clamp(simT / 6.0, 0, 1);
+            camPos.set(lerp(-2.15, -1.82, u), lerp(1.35, 0.62, smoothstep(u)), lerp(-1.95, -1.55, u));
+            camLook.set(-0.22, lerp(0.95, 0.68, u), 0.12);
+          } else {
+            // 门开冲出进入清凉走廊追焦
+            const u = clamp((simT - 6.0) / 2.2, 0, 1);
+            camPos.set(lerp(-1.82, -1.35, u), lerp(0.72, 1.55, u), lerp(-1.65, -2.95, u));
+            camLook.set(-0.10, 0.68, lerp(-0.25, -0.95, u));
+          }
+          bannerText = tl >= a4.d_crouch ? S.grpDCrouch : S.grpD;
+          bannerColor = '#34D399';
+          if (simT >= 7.05) { calloutText = S.grpDWin; calloutColor = '#34D399'; }
+        } else {
+          // 90 场延迟断崖段：背景保持 3D 透明轿厢缓慢 360° 环绕运镜（绝对 0 静止死帧！）
+          cliffMode = true;
+          group = 'D';
+          const span = Math.max(1.0, s04.dur_s - a4.cliff_start);
+          cliffProg = clamp((tl - a4.cliff_start) / span, 0, 1);
+          simT = 4.2 + cliffProg * 3.6;
+          const orbAng = -2.2 + cliffProg * 1.45;
+          camPos.set(Math.cos(orbAng) * 3.45, 2.05 + 0.25 * Math.sin(cliffProg * Math.PI), Math.sin(orbAng) * 3.45);
+          camLook.set(0, 0.95, 0);
+          show3s = tl >= a4.cliff_3s - 0.15;
+          show5s = tl >= a4.cliff_5s - 0.15;
+          showMantra = tl >= a4.mantra - 0.15;
+          bannerText = S.cliffTitle;
+          bannerColor = '#FACC15';
+        }
+      }
+
+      if (shake > 0.002) {
+        camPos.x += Math.sin(tg * 88.0) * shake;
+        camPos.y += Math.cos(tg * 102.0) * shake * 0.7;
+        camPos.z += Math.sin(tg * 74.0) * shake;
+      }
+
+      const sim = sampleSimGroup(group, simT);
+      applyCabinAndActors(sim, tg);
+
+      core.camera.position.copy(camPos);
+      core.camera.lookAt(camLook);
+      core.camera.updateMatrixWorld();
+      updateWallCutaway(camPos);
+      core.updateProximityFade(camLook);
+
+      // 片尾有效人声落音后 0.5s 内干脆黑屏断电（严禁预告条！）
+      const voEnd = TIMELINE.vo_last_end_global_s;
+      const fadeStart = voEnd + 0.18;
+      const fadeOutAlpha = tg >= fadeStart ? clamp((tg - fadeStart) / Math.max(0.18, TIMELINE.total_dur_s - fadeStart), 0, 1) : 0;
+
+      const hardsubText = hud.lang === 'zh' ? findHardsubText(TIMELINE.hardsub_cues || [], tg) : '';
+
+      core.render();
+      hud.draw({
+        sim,
+        hitImp,
+        heroHeadTopWorld: heroHuman.getHeadTopWorldPos(),
+        bannerText,
+        bannerColor,
+        calloutText,
+        calloutColor,
+        showModelRef,
+        highlightProfile,
+        highlightGolden,
+        cliffMode,
+        cliffProg,
+        show3s,
+        show5s,
+        showMantra,
+        hardsubText,
+        fadeOutAlpha,
+        hideHud: false,
+      }, core.camera);
+    }
+
+    // =========================================================================
+    // 8. 4K 纯净 3D 单主体剧照模式（使用新全息假人，0 HUD / 0 文字）
+    // =========================================================================
+    function renderCoverStill() {
+      const simD = sampleSimGroup('D', 6.45);
+      simD.zi = 1.24;
+      simD.tu = 451.1;
+      simD.rj = 1.15;
+      simD.dg = 0.68;
+      simD.px = 0.72;
+      simD.py = 0.22;
+      simD.zh = 0.55;
+      simD.fac = -Math.PI * 0.5;
+      simD.pos = 3;
+      simD.st = 0;
+      simD.ft = 0.04;
+      applyCabinAndActors(simD, 6.45);
+
+      peer2Human.root.visible = false;
+      peer3Human.root.visible = false;
+      corrSignMesh.visible = false;
+      copGrp.visible = false;
+      coverStandingVictim.root.visible = true;
+      coverStandingVictim.setPose({
+        x: simToWorldX(0.28),
+        z: simToWorldZ(1.22),
+        rotY: Math.atan2(Math.cos(-0.55), Math.sin(-0.55)),
+        pose: 'stand',
+        zHead: 1.55,
+        smokeInterfaceY: 1.24,
+        dangerMix: 0.96,
+        tAnim: 6.45,
+        coverMouth: true,
+        showBreathRing: true,
+      });
+      coverEscapeArrow.visible = true;
+
+      const cp = new THREE.Vector3(-2.85, 2.72, -3.22);
+      const cl = new THREE.Vector3(0.02, 0.96, -0.14);
+      core.camera.position.copy(cp);
+      core.camera.lookAt(cl);
+      core.camera.updateMatrixWorld();
+      updateWallCutaway(cp);
+      core.updateProximityFade(cl);
+      core.render();
+      hud.draw({ sim: simD, hideHud: true }, core.camera);
+    }
+
+    // =========================================================================
+    // 8B. 4 格工业全息假人近景特写快检模式 (?mode=human_qc)
+    // =========================================================================
+    function setHumanQcShot(shotIdx) {
+      peer2Human.root.visible = true;
+      peer3Human.root.visible = true;
+      corrSignMesh.visible = true;
+      copGrp.visible = true;
+      coverStandingVictim.root.visible = false;
+      coverEscapeArrow.visible = false;
+
+      let sim, cp, cl, tAnim = 2.0, banner = '', bCol = '#22D3EE';
+      if (shotIdx === 0) {
+        // ① C 组拍 2F 键斜侧近景特写：一镜清晰展示屈肘 IK 精准触键 + 2F冷青涟漪 + 光滑无网格 + 压暗身后配角 + 高悬引线 1号 标牌！
+        sim = sampleSimGroup('C', 1.12);
+        sim.pos = 1;
+        tAnim = 1.07;
+        cp = new THREE.Vector3(0.92, 1.62, -0.32);
+        cl = new THREE.Vector3(-0.44, 1.38, -0.44);
+        banner = '特写① C组拍2F键 · 2-Bone屈肘IK精准触键+涟漪';
+        bCol = '#22D3EE';
+      } else if (shotIdx === 1) {
+        // ② C 组 t=3.60s 毒烟压过 1.55m 口鼻预警环变红特写（清晰可见高悬引线 1号 标牌）
+        sim = sampleSimGroup('C', 3.72);
+        sim.zi = 1.48;
+        sim.tu = 398.0;
+        sim.pos = 0;
+        tAnim = 3.72;
+        cp = new THREE.Vector3(-1.92, 1.72, -1.28);
+        cl = new THREE.Vector3(simToWorldX(sim.px), 1.48, simToWorldZ(sim.py));
+        banner = '特写② C组3.60s · 毒烟压过1.55m口鼻预警环脉冲变红';
+        bCol = '#F43F5E';
+      } else if (shotIdx === 2) {
+        // ③ D 组 0.55m 背对贴地蜷缩护头特写（避开配角，清晰展示零穿地屈膝+护头+青色抗辐射弧光+1号标牌）
+        sim = sampleSimGroup('D', 4.65);
+        sim.zh = 0.55;
+        sim.pos = 3;
+        tAnim = 4.65;
+        cp = new THREE.Vector3(-1.38, 0.92, -1.48);
+        cl = new THREE.Vector3(simToWorldX(sim.px), 0.56, simToWorldZ(sim.py));
+        banner = '特写③ D组0.55m背对贴地蜷缩 · 屈肘护头+青色抗辐射弧光';
+        bCol = '#34D399';
+      } else {
+        // ④ A 组 7.50s 失能倒地自然屈肢特写（避开配角站位，清晰展现侧卧屈膝屈肘+猩红边缘光+1号标牌）
+        sim = sampleSimGroup('A', 7.80);
+        sim.st = 2;
+        sim.ft = 1.005;
+        // 将两位路人微调至后右角落，确保倒地主角完整特写无遮挡
+        sim.p2x = 1.15; sim.p2y = 1.25;
+        sim.p3x = 1.32; sim.p3y = 1.15;
+        tAnim = 7.80;
+        cp = new THREE.Vector3(-1.38, 1.15, -0.58);
+        cl = new THREE.Vector3(simToWorldX(sim.px), 0.30, simToWorldZ(sim.py));
+        banner = '特写④ A组7.50s失能倒地 · 自然屈膝屈肘侧卧+猩红边缘光';
+        bCol = '#F43F5E';
+      }
+
+      applyCabinAndActors(sim, tAnim);
+      core.camera.position.copy(cp);
+      core.camera.lookAt(cl);
+      core.camera.updateMatrixWorld();
+      updateWallCutaway(cp);
+      core.updateProximityFade(cl);
+      core.render();
+      hud.draw({
+        sim,
+        hitImp: 0,
+        heroHeadTopWorld: heroHuman.getHeadTopWorldPos(),
+        bannerText: banner,
+        bannerColor: bCol,
+        highlightProfile: shotIdx === 1 || shotIdx === 2,
+        highlightGolden: shotIdx === 2,
+        hideHud: false,
+      }, core.camera);
+      return shotIdx;
+    }
+    window.setHumanQcShot = setHumanQcShot;
+
+    // =========================================================================
+    // 9. 入口绑定与粉丝交互回放模式
+    // =========================================================================
+    const N_FRAMES = MODE === 'capture' ? TIMELINE.total_frames : SIM_DATA.meta.n_sim_frames;
+    let activeGroup = 'D';
+    let currentFrame = 0;
+
+    function setFrame(fi) {
+      if (COVER_STILL_MODE) {
+        renderCoverStill();
+        return 0;
+      }
+      if (HUMAN_QC_MODE) {
+        return setHumanQcShot(fi);
+      }
+      if (MODE === 'capture') {
+        const idx = clamp(Math.round(fi), 0, N_FRAMES - 1);
+        currentFrame = idx;
+        evaluateCinemaFrame(idx);
+        return idx;
+      }
+      // 交互模式：按 activeGroup 播放 0~18s 平行世界
+      const idx = clamp(Math.round(fi), 0, N_FRAMES - 1);
+      currentFrame = idx;
+      const simT = idx / FPS;
+      const sim = sampleSimGroup(activeGroup, simT);
+      applyCabinAndActors(sim, simT);
+
+      if (!core.cameraRig.freeOrbit) {
+        const ang = -2.25 + 0.35 * Math.sin(simT * 0.35);
+        const yCam = activeGroup === 'D' && simT > 1.8 && simT < 6.5 ? 0.82 : 2.35;
+        core.camera.position.set(Math.cos(ang) * 3.15, yCam, Math.sin(ang) * 3.15);
+        core.camera.lookAt(0, 0.90, 0);
+        core.camera.updateMatrixWorld();
+      } else {
+        core.controls.target.set(0, 0.90, 0);
+        core.controls.update();
+      }
+      updateWallCutaway(core.camera.position);
+      core.updateProximityFade(new THREE.Vector3(0, 0.90, 0));
+      core.render();
+
+      const S = EP07_HUD_STRINGS[hud.lang];
+      const bMap = { A: S.grpA, B: S.grpB, C: S.grpC, D: S.grpD };
+      hud.draw({
+        sim,
+        hitImp: 0,
+        heroHeadTopWorld: heroHuman.getHeadTopWorldPos(),
+        bannerText: bMap[activeGroup],
+        bannerColor: activeGroup === 'D' ? '#34D399' : (activeGroup === 'C' ? '#FACC15' : '#FF4D6D'),
+        highlightProfile: true,
+        highlightGolden: activeGroup === 'D',
+        hideHud: false,
+      }, core.camera);
+
+      const sl = document.getElementById('slider-frame');
+      const lb = document.getElementById('lbl-time');
+      if (sl) { sl.max = String(N_FRAMES - 1); sl.value = String(idx); }
+      if (lb) lb.textContent = `${activeGroup}组 | T = ${simT.toFixed(2)}s`;
+      return idx;
+    }
+
+    window.setFrame = setFrame;
+    window.N_FRAMES = N_FRAMES;
+    window.getHudStaticTexts = () => getEp07HudStaticTexts(hud.lang);
+    window.__USING_GLB__ = Boolean(ebikeAsset.usingGlb);
+    window.__L2_READY__ = true;
+
+    setFrame(0);
+
+    if (!CAPTURE_MODE) {
+      let playing = true;
+      let lastTs = performance.now();
+      let acc = 0;
+
+      const btnPlay = document.getElementById('btn-play');
+      const btnCam = document.getElementById('btn-cam');
+      const btnLang = document.getElementById('btn-lang');
+      const slider = document.getElementById('slider-frame');
+
+      document.querySelectorAll('.grp-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeGroup = btn.dataset.grp;
+          document.querySelectorAll('.grp-btn').forEach(b => b.classList.toggle('active', b === btn));
+          setFrame(0);
+          playing = true;
+          btnPlay.textContent = '暂停';
+        });
+      });
+      btnPlay.addEventListener('click', () => {
+        playing = !playing;
+        btnPlay.textContent = playing ? '暂停' : '播放';
+      });
+      btnCam.addEventListener('click', () => {
+        core.cameraRig.freeOrbit = !core.cameraRig.freeOrbit;
+        core.controls.enabled = core.cameraRig.freeOrbit;
+        btnCam.classList.toggle('active', core.cameraRig.freeOrbit);
+      });
+      btnLang.addEventListener('click', () => {
+        const nextL = hud.lang === 'zh' ? 'en' : 'zh';
+        hud.setLang(nextL);
+        corrSignMat.map.dispose();
+        corrSignMat.map = makeCorridorSignTexture(nextL);
+        corrSignMat.needsUpdate = true;
+        setFrame(currentFrame);
+      });
+      slider.addEventListener('input', () => {
+        playing = false;
+        btnPlay.textContent = '播放';
+        setFrame(Number(slider.value));
+      });
+      window.addEventListener('resize', () => {
+        const w = window.innerWidth, h = window.innerHeight;
+        core.resize(w, h);
+        hud.resize(w, h);
+        setFrame(currentFrame);
+      });
+
+      function tick(now) {
+        requestAnimationFrame(tick);
+        const dt = Math.min(0.1, (now - lastTs) / 1000.0);
+        lastTs = now;
+        if (playing) {
+          acc += dt * FPS;
+          if (acc >= 1.0) {
+            const step = Math.floor(acc);
+            acc -= step;
+            setFrame((currentFrame + step) % Math.min(N_FRAMES, 600)); // 交互默认循环 0~10s 高潮精华
+          }
+        } else if (core.cameraRig.freeOrbit) {
+          setFrame(currentFrame);
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+  </script>
+</body>
+</html>
