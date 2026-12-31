@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kevin Craft Lab · Kevin造物局｜交互推演与离线工具实验室</title>
+  <meta name="description" content="Kevin造物局开源实验室：免安装在线体验 3D 极端生存物理推演、高颜值离线课堂大屏与纯 Python/NumPy 仿真源码。" />
+  <style>
+    :root {
+      --bg: #060b14;
+      --bg-panel: rgba(12, 22, 38, 0.86);
+      --bg-panel-hover: rgba(17, 32, 54, 0.96);
+      --border: rgba(56, 189, 248, 0.22);
+      --border-strong: rgba(56, 189, 248, 0.58);
+      --cyan: #38bdf8;
+      --mint: #34d399;
+      --amber: #facc15;
+      --crimson: #ff3b5c;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "Bahnschrift", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      color: var(--text);
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(circle at 20% 0%, rgba(56, 189, 248, 0.14), transparent 46%),
+        radial-gradient(circle at 85% 15%, rgba(255, 59, 92, 0.10), transparent 40%),
+        linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+
+    /* Top bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 34px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+    }
+
+    .brand-badge {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(6, 11, 20, 0.9));
+      display: grid;
+      place-items: center;
+      font-family: var(--font-mono);
+      font-weight: 800;
+      font-size: 19px;
+      color: var(--cyan);
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+    }
+
+    .brand-text strong {
+      display: block;
+      font-size: 16px;
+      letter-spacing: 0.4px;
+    }
+
+    .brand-text span {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 1px;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.72);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--border-strong);
+      color: var(--cyan);
+      transform: translateY(-1px);
+    }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      max-width: 960px;
+      margin: 0 auto 44px;
+    }
+
+    .hero-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      background: rgba(52, 211, 153, 0.08);
+      color: var(--mint);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.8px;
+      margin-bottom: 16px;
+    }
+
+    .hero-tag .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--mint);
+      box-shadow: 0 0 8px var(--mint);
+    }
+
+    .hero h1 {
+      font-size: clamp(26px, 3.6vw, 40px);
+      font-weight: 800;
+      line-height: 1.25;
+      letter-spacing: -0.4px;
+      margin-bottom: 14px;
+      background: linear-gradient(90deg, #f8fafc 0%, #38bdf8 55%, #34d399 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero p {
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 680px;
+      margin: 0 auto 22px;
+    }
+
+    .hero-stats {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .stat-pill {
+      padding: 6px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(12, 22, 38, 0.72);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+
+    .stat-pill strong {
+      color: var(--cyan);
+      margin-right: 4px;
+    }
+
+    /* Section headers */
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 36px 0 18px;
+      flex-wrap: wrap;
+    }
+
+    .section-head h2 {
+      font-size: 20px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .section-head h2::before {
+      content: "";
+      width: 4px;
+      height: 20px;
+      border-radius: 2px;
+      background: var(--cyan);
+      box-shadow: 0 0 10px var(--cyan);
+    }
+
+    .section-head span {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Interactive Demo Grid */
+    .demo-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+    }
+
+    @media (max-width: 820px) {
+      .demo-grid { grid-template-columns: 1fr; }
+    }
+
+    .demo-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      overflow: hidden;
+      transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+    }
+
+    .demo-card:hover {
+      transform: translateY(-4px);
+      border-color: var(--border-strong);
+      background: var(--bg-panel-hover);
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45), 0 0 24px rgba(56, 189, 248, 0.12);
+    }
+
+    .demo-thumb {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      background: #030712;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .demo-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 0.35s ease;
+    }
+
+    .demo-card:hover .demo-thumb img {
+      transform: scale(1.03);
+    }
+
+    .ep-chip {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: rgba(6, 11, 20, 0.85);
+      border: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cyan);
+      backdrop-filter: blur(6px);
+    }
+
+    .type-chip {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: rgba(6, 11, 20, 0.85);
+      border: 1px solid rgba(52, 211, 153, 0.4);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--mint);
+      backdrop-filter: blur(6px);
+    }
+
+    .demo-body {
+      padding: 18px 20px 20px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+    }
+
+    .demo-body h3 {
+      font-size: 18px;
+      font-weight: 700;
+      margin-bottom: 6px;
+      color: #f8fafc;
+    }
+
+    .demo-body p {
+      font-size: 13.5px;
+      color: var(--muted);
+      margin-bottom: 16px;
+      flex: 1;
+    }
+
+    .demo-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .btn-primary {
+      flex: 1;
+      min-width: 140px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 10px 16px;
+      border-radius: 9px;
+      background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+      color: #04101f;
+      font-weight: 800;
+      font-size: 13.5px;
+      text-decoration: none;
+      transition: filter 0.2s ease, transform 0.2s ease;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.1);
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.72);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: all 0.2s ease;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--border-strong);
+      color: var(--cyan);
+    }
+
+    /* Simulation Table Grid */
+    .sim-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+      gap: 14px;
+    }
+
+    .sim-card {
+      padding: 16px 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      text-decoration: none;
+      color: inherit;
+      transition: all 0.2s ease;
+    }
+
+    .sim-card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-panel-hover);
+      transform: translateY(-2px);
+    }
+
+    .sim-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .sim-ep {
+      color: var(--amber);
+      font-weight: 700;
+    }
+
+    .sim-tag {
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .sim-card h3 {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    .sim-card p {
+      font-size: 12.5px;
+      color: var(--muted);
+      flex: 1;
+    }
+
+    .sim-file {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--cyan);
+      opacity: 0.9;
+    }
+
+    /* Footer */
+    .footer {
+      margin-top: 52px;
+      padding-top: 22px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .footer a {
+      color: var(--cyan);
+      text-decoration: none;
+    }
+
+    .footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="https://github.com/KevinHua710/kevin-craft-lab" target="_blank" rel="noopener">
+        <div class="brand-badge">K</div>
+        <div class="brand-text">
+          <strong>Kevin造物局 · Kevin Craft Lab</strong>
+          <span>OPEN-SOURCE SIMULATION &amp; OFFLINE TOOLS</span>
+        </div>
+      </a>
+      <div class="topbar-actions">
+        <button id="langToggle" class="btn-ghost" type="button">EN / 中文</button>
+        <a class="btn-ghost" href="https://github.com/KevinHua710/kevin-craft-lab" target="_blank" rel="noopener">
+          ★ GitHub Repo
+        </a>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="hero-tag">
+        <span class="dot"></span>
+        <span data-zh="零广告 · 免安装 · 浏览器直接运行" data-en="ZERO ADS · NO INSTALL · RUNS IN BROWSER">零广告 · 免安装 · 浏览器直接运行</span>
+      </div>
+      <h1 data-zh="用代码推演极端生存，用 AI 手搓离线神器" data-en="Physics Simulations &amp; Offline Tools Built with Code">
+        用代码推演极端生存，用 AI 手搓离线神器
+      </h1>
+      <p data-zh="这里是「Kevin造物局」开源展示门户。无需配置环境，点击下方卡片即可在浏览器直接体验 3D 战术蓝图交互推演与高颜值离线工具，也可一键查阅全部纯 Python + NumPy 物理仿真源码。"
+         data-en="Welcome to the Kevin Craft Lab interactive portal. Launch 3D survival physics demos and zero-ad offline tools right in your browser, or explore the standalone Python + NumPy simulation source code on GitHub.">
+        这里是「Kevin造物局」开源展示门户。无需配置环境，点击下方卡片即可在浏览器直接体验 3D 战术蓝图交互推演与高颜值离线工具，也可一键查阅全部纯 Python + NumPy 物理仿真源码。
+      </p>
+      <div class="hero-stats">
+        <div class="stat-pill"><strong>4</strong><span data-zh="个在线交互网页" data-en="Interactive Web Demos">个在线交互网页</span></div>
+        <div class="stat-pill"><strong>7</strong><span data-zh="套纯 Python 物理引擎" data-en="Python/NumPy Sim Engines">套纯 Python 物理引擎</span></div>
+        <div class="stat-pill"><strong>MIT</strong><span data-zh="开源协议" data-en="Open Source License">开源协议</span></div>
+      </div>
+    </section>
+
+    <div class="section-head">
+      <h2 data-zh="在线交互体验（点击即玩）" data-en="Interactive Web Demos (Launch Instantly)">在线交互体验（点击即玩）</h2>
+      <span>100% CLIENT-SIDE · THREE.JS / VANILLA HTML</span>
+    </div>
+
+    <section class="demo-grid">
+      <!-- EP08 -->
+      <article class="demo-card">
+        <div class="demo-thumb">
+          <img src="./docs/previews/ep08_mg_vs_army_3d.jpg" alt="EP08 4挺重机枪 vs 10000古代大军 3D交互推演" loading="lazy" />
+          <span class="ep-chip">EP08</span>
+          <span class="type-chip">3D INTERACTIVE</span>
+        </div>
+        <div class="demo-body">
+          <h3 data-zh="4 挺重机枪 vs 10,000 古代大军" data-en="4 Heavy Machine Guns vs 10,000 Ancient Soldiers">4 挺重机枪 vs 10,000 古代大军</h3>
+          <p data-zh="360° 自由环绕观察枪管过热、换弹间隙、杀伤带弹道与万人冷兵器方阵士气崩溃全过程，支持多组对照实验即时切换。"
+             data-en="Orbit freely around the tactical 3D battlefield to inspect barrel overheating, reload gaps, tracer beaten zones, and morale collapse across 10,000 agents.">
+            360° 自由环绕观察枪管过热、换弹间隙、杀伤带弹道与万人冷兵器方阵士气崩溃全过程，支持多组对照实验即时切换。
+          </p>
+          <div class="demo-actions">
+            <a class="btn-primary" href="./EP08-machine-guns-vs-army/web_demo/EP08_MachineGunsVsArmy_3D_Interactive.html" data-zh="▶ 立即在线体验" data-en="▶ Launch 3D Demo">▶ 立即在线体验</a>
+            <a class="btn-secondary" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP08-machine-guns-vs-army" target="_blank" rel="noopener" data-zh="查看源码" data-en="Source">查看源码</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- EP07 -->
+      <article class="demo-card">
+        <div class="demo-thumb">
+          <img src="./docs/previews/ep07_elevator_3d.jpg" alt="EP07 密闭电梯锂电池爆燃 3D交互推演" loading="lazy" />
+          <span class="ep-chip">EP07</span>
+          <span class="type-chip">3D INTERACTIVE</span>
+        </div>
+        <div class="demo-body">
+          <h3 data-zh="密闭电梯锂电池爆燃逃生推演" data-en="Elevator E-Bike Battery Thermal Runaway 3D">密闭电梯锂电池爆燃逃生推演</h3>
+          <p data-zh="透明 3D 轿厢实时可视化双区毒烟沉降、射流火焰与 0.55m 贴地呼吸层存活窗口，直观对比站立窒息与弯腰低姿逃生。"
+             data-en="Explore a translucent 3D elevator cabin visualizing two-zone toxic smoke descent, jet flames, and the critical low-posture survival window.">
+            透明 3D 轿厢实时可视化双区毒烟沉降、射流火焰与 0.55m 贴地呼吸层存活窗口，直观对比站立窒息与弯腰低姿逃生。
+          </p>
+          <div class="demo-actions">
+            <a class="btn-primary" href="./EP07-elevator-battery-fire/web_demo/EP07_ElevatorFire_3D_Interactive.html" data-zh="▶ 立即在线体验" data-en="▶ Launch 3D Demo">▶ 立即在线体验</a>
+            <a class="btn-secondary" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP07-elevator-battery-fire" target="_blank" rel="noopener" data-zh="查看源码" data-en="Source">查看源码</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- EP06 -->
+      <article class="demo-card">
+        <div class="demo-thumb">
+          <img src="./docs/previews/ep06_blowout_3d.jpg" alt="EP06 高速120km/h突发爆胎 3D交互推演" loading="lazy" />
+          <span class="ep-chip">EP06</span>
+          <span class="type-chip">3D INTERACTIVE</span>
+        </div>
+        <div class="demo-body">
+          <h3 data-zh="高速 120 km/h 突发爆胎 3 秒生死线" data-en="120 km/h Highway Tire Blowout 3D">高速 120 km/h 突发爆胎 3 秒生死线</h3>
+          <p data-zh="四轮偏航-侧倾动力学 3D 回放，自由切换急刹甩尾、猛打方向与官方稳盘滑降靠边 4 组平行对照轨迹。"
+             data-en="Interactive 3D four-wheel yaw-roll dynamics playback comparing hard braking, panic steering, rear blowout oversteer, and safe coast-down recovery.">
+            四轮偏航-侧倾动力学 3D 回放，自由切换急刹甩尾、猛打方向与官方稳盘滑降靠边 4 组平行对照轨迹。
+          </p>
+          <div class="demo-actions">
+            <a class="btn-primary" href="./EP06-tire-blowout/web_demo/EP06_Blowout_3D_Interactive.html" data-zh="▶ 立即在线体验" data-en="▶ Launch 3D Demo">▶ 立即在线体验</a>
+            <a class="btn-secondary" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP06-tire-blowout" target="_blank" rel="noopener" data-zh="查看源码" data-en="Source">查看源码</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- EP01 -->
+      <article class="demo-card">
+        <div class="demo-thumb">
+          <img src="./docs/previews/ep01_classroom.jpg" alt="EP01 高颜值离线课堂大屏" loading="lazy" />
+          <span class="ep-chip">EP01</span>
+          <span class="type-chip">76.5 KB OFFLINE TOOL</span>
+        </div>
+        <div class="demo-body">
+          <h3 data-zh="高颜值离线课堂大屏（单文件工具）" data-en="Zero-Ad Offline Classroom Dashboard">高颜值离线课堂大屏（单文件工具）</h3>
+          <p data-zh="仅 76.5KB 纯原生单 HTML 文件：随机点名（支持翻页笔/空格）、分组 PK 拖拽换组、自习倒计时、考试模式与实时噪音监测仪。"
+             data-en="A single 76.5KB offline HTML tool featuring random name picker, drag-and-drop group PK, study timer, exam mode, and real-time noise alert.">
+            仅 76.5KB 纯原生单 HTML 文件：随机点名（支持翻页笔/空格）、分组 PK 拖拽换组、自习倒计时、考试模式与实时噪音监测仪。
+          </p>
+          <div class="demo-actions">
+            <a class="btn-primary" href="./EP01-classroom-dashboard/index.html" data-zh="▶ 立即打开使用" data-en="▶ Open Dashboard">▶ 立即打开使用</a>
+            <a class="btn-secondary" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP01-classroom-dashboard" target="_blank" rel="noopener" data-zh="查看源码" data-en="Source">查看源码</a>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <div class="section-head">
+      <h2 data-zh="全系列 Python + NumPy 物理仿真源码" data-en="Standalone Python + NumPy Physics Simulations">全系列 Python + NumPy 物理仿真源码</h2>
+      <span>REPRODUCIBLE MONTE CARLO SIMULATORS (EP02–EP08)</span>
+    </div>
+
+    <section class="sim-grid">
+      <a class="sim-card" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP02-plane-evac" target="_blank" rel="noopener">
+        <div class="sim-top"><span class="sim-ep">EP02</span><span class="sim-tag">FAA 14 CFR § 25.803</span></div>
+        <h3 data-zh="客机 90 秒极限撤离" data-en="90s Aircraft Cabin Evacuation">客机 90 秒极限撤离</h3>
+        <p data-zh="A320 180 座客舱单过道疏散与 180 场蒙特卡洛对照，量化拿行李与盲目冲出口的致命延误。"
+           data-en="180-seat A320 single-aisle evacuation across 180 Monte Carlo runs measuring carry-on luggage delays.">
+          A320 180 座客舱单过道疏散与 180 场蒙特卡洛对照，量化拿行李与盲目冲出口的致命延误。
+        </p>
+        <div class="sim-file">EP02-plane-evac/sim_plane_evac.py</div>
+      </a>
+
+      <a class="sim-card" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP03-car-submersion" target="_blank" rel="noopener">
+        <div class="sim-top"><span class="sim-ep">EP03</span><span class="sim-tag">SWOC / Fluid Hydrostatics</span></div>
+        <h3 data-zh="汽车落水 60 秒黄金自救" data-en="60s Submerged Vehicle Escape">汽车落水 60 秒黄金自救</h3>
+        <p data-zh="20Hz 连续流体进水与静水压力锁门模型，570 场实测对比黄金开窗与“等水灌满开门”。"
+           data-en="20Hz hydrostatic door-lock & flooding physics across 570 runs comparing immediate window escape vs waiting.">
+          20Hz 连续流体进水与静水压力锁门模型，570 场实测对比黄金开窗与“等水灌满开门”。
+        </p>
+        <div class="sim-file">EP03-car-submersion/sim_car_submersion.py</div>
+      </a>
+
+      <a class="sim-card" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP04-highway-jam" target="_blank" rel="noopener">
+        <div class="sim-top"><span class="sim-ep">EP04</span><span class="sim-tag">IDM + MOBIL Traffic Flow</span></div>
+        <h3 data-zh="1000 辆车高速幽灵堵车" data-en="1,000-Car Highway Ghost Jam">1000 辆车高速幽灵堵车</h3>
+        <p data-zh="三车道 15km 环形高速千车仿真与 390 场批量实验，复现幽灵堵车冲击波与 5% 缓冲车消波。"
+           data-en="15km 3-lane highway simulator reproducing phantom traffic shockwaves and 5% pace-car wave dissipation.">
+          三车道 15km 环形高速千车仿真与 390 场批量实验，复现幽灵堵车冲击波与 5% 缓冲车消波。
+        </p>
+        <div class="sim-file">EP04-highway-jam/sim_highway_jam.py</div>
+      </a>
+
+      <a class="sim-card" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP05-mall-outbreak" target="_blank" rel="noopener">
+        <div class="sim-top"><span class="sim-ep">EP05</span><span class="sim-tag">1,000 Agents · Spatial Grid</span></div>
+        <h3 data-zh="大型商场突发危机疏散" data-en="1,000-Agent Mall Crisis Evacuation">大型商场突发危机疏散</h3>
+        <p data-zh="120m×80m 复杂商铺拓扑、60 秒隐蔽潜伏期与窄门拥堵动力学，全向量化 Sweep-and-Prune 引擎。"
+           data-en="120m×80m mall floorplan pathfinding, incubation contagion, and narrow-exit bottleneck dynamics.">
+          120m×80m 复杂商铺拓扑、60 秒隐蔽潜伏期与窄门拥堵动力学，全向量化 Sweep-and-Prune 引擎。
+        </p>
+        <div class="sim-file">EP05-mall-outbreak/sim_mall_ep05.py</div>
+      </a>
+
+      <a class="sim-card" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP06-tire-blowout" target="_blank" rel="noopener">
+        <div class="sim-top"><span class="sim-ep">EP06</span><span class="sim-tag">120Hz Yaw-Roll Dynamics</span></div>
+        <h3 data-zh="高速爆胎四轮动力学" data-en="Highway Blowout 4-Wheel Dynamics">高速爆胎四轮动力学</h3>
+        <p data-zh="120Hz 非线性轮胎侧偏刚度塌陷与载荷转移仿真，210 场蒙特卡洛验证不同应急处置存活率。"
+           data-en="120Hz nonlinear tire stiffness collapse & load transfer model across 210 Monte Carlo trials.">
+          120Hz 非线性轮胎侧偏刚度塌陷与载荷转移仿真，210 场蒙特卡洛验证不同应急处置存活率。
+        </p>
+        <div class="sim-file">EP06-tire-blowout/sim_blowout_phase1.py</div>
+      </a>
+
+      <a class="sim-card" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP07-elevator-battery-fire" target="_blank" rel="noopener">
+        <div class="sim-top"><span class="sim-ep">EP07</span><span class="sim-tag">ISO 13571 · UL FSRI</span></div>
+        <h3 data-zh="电梯锂电池热失控模型" data-en="Elevator Thermal Runaway Physics">电梯锂电池热失控模型</h3>
+        <p data-zh="5.52m³ 轿厢双区烟层沉降、热辐射与 CO/HF 毒气 FED 累积评估，210 场延迟断崖实测。"
+           data-en="Two-zone smoke descent and ISO 13571 thermal/toxic FED survivability evaluation in a 5.52m³ cabin.">
+          5.52m³ 轿厢双区烟层沉降、热辐射与 CO/HF 毒气 FED 累积评估，210 场延迟断崖实测。
+        </p>
+        <div class="sim-file">EP07-elevator-battery-fire/elevator_battery_sim_ep07.py</div>
+      </a>
+
+      <a class="sim-card" href="https://github.com/KevinHua710/kevin-craft-lab/tree/main/EP08-machine-guns-vs-army" target="_blank" rel="noopener">
+        <div class="sim-top"><span class="sim-ep">EP08</span><span class="sim-tag">N=10,000 · 240 Runs</span></div>
+        <h3 data-zh="现代机枪阵地 vs 古代大军" data-en="Machine Guns vs 10,000 Army">现代机枪阵地 vs 古代大军</h3>
+        <p data-zh="弹道杀伤带、枪管热力学与万人阵型士气传染全向量化引擎，8 组战术方案 × 30 种子。"
+           data-en="Vectorized ballistic beaten-zone, barrel thermodynamics, and morale contagion simulator for 10,000 agents.">
+          弹道杀伤带、枪管热力学与万人阵型士气传染全向量化引擎，8 组战术方案 × 30 种子。
+        </p>
+        <div class="sim-file">EP08-machine-guns-vs-army/sim_mg_vs_army_phase1.py</div>
+      </a>
+    </section>
+
+    <footer class="footer">
+      <div data-zh="※ 物理推演仅用于科普可视化与算法交流，真实紧急情况请严格遵守官方安全指引与现场救援指令。"
+           data-en="※ Simulations are simplified educational physics models. In real emergencies, always follow official safety guidelines and first responders.">
+        ※ 物理推演仅用于科普可视化与算法交流，真实紧急情况请严格遵守官方安全指引与现场救援指令。
+      </div>
+      <div>
+        MIT License · <a href="https://github.com/KevinHua710/kevin-craft-lab" target="_blank" rel="noopener">KevinHua710/kevin-craft-lab</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      let lang = 'zh';
+      const btn = document.getElementById('langToggle');
+      btn.addEventListener('click', function () {
+        lang = lang === 'zh' ? 'en' : 'zh';
+        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+        document.querySelectorAll('[data-zh][data-en]').forEach(function (el) {
+          el.textContent = el.getAttribute('data-' + lang);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
