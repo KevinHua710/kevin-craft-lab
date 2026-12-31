@@ -211,7 +211,7 @@ export class Ep07HudOverlay2D {
 
     // 2) 3D 主角头顶防压脸高悬引线标牌 (1号 / #01)：标牌抬至头顶 +0.24m，极细垂直引线锚定至 +0.04m，严禁压脸！
     const headTopW = ctxState.heroHeadTopWorld || ctxState.heroHeadWorld;
-    if (!ctxState.cliffMode && headTopW) {
+    if (!ctxState.cliffMode && !ctxState.groupSummaryMode && headTopW) {
       const pAnchorW = headTopW.clone().add(new THREE.Vector3(0, 0.04, 0));
       const pLabelW = headTopW.clone().add(new THREE.Vector3(0, 0.24, 0));
       const pA = pAnchorW.project(camera);
