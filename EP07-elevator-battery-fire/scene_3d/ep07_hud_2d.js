@@ -27,7 +27,7 @@ export const EP07_HUD_STRINGS = Object.freeze({
     modelRef: 'MODEL REF: FDNY / UL 2849 / ISO 13571 THERMAL-TOXIC SIM (5.5m3)',
     actS01Hook: '3秒定生死 · 210场热失控仿真',
     actS01Vent: '密闭电梯锂电池泄压冒白烟',
-    actS01Ign: '3.14秒轰然爆燃 · 顶部毒烟超450°C',
+    actS01Ign: '3.14秒轰然爆燃 · 烟温飙升峰值451°C',
     grpA: 'A组 · 本能缩角落干等8F',
     grpAFail: 'A组 7.50秒毒烟失能 · 8F门16.55秒才开',
     grpAStat: '30场测试: 0% 逃生 (全军覆没)',
@@ -35,8 +35,8 @@ export const EP07_HUD_STRINGS = Object.freeze({
     grpBFail: 'B组 4.35秒射流正面击倒 (早死2.33秒)',
     grpBJam: '车体卡死电梯门 · 30场22次卡门 / 0%逃生',
     grpC: 'C组 · 拍2F键但直立硬扛 (1.55m)',
-    grpCSmoke: '3.60秒 451°C毒烟压过口鼻 · FED狂飙',
-    grpCFail: '5.37秒倒在门前 · 2F门6.25秒打开',
+    grpCSmoke: '3.60秒 剧毒高温烟层压过口鼻 · 致命窗口',
+    grpCFail: '5.37秒射流击倒 · 2F门6.25秒打开',
     grpCMiss: '仅差 0.88 秒 · 73.3%倒在门前 / 0%安全脱险',
     grpD: 'D组 · 拍全近层键 + 背对贴地趴 (0.55m)',
     grpDCrouch: '0.55m 清气呼吸区 · 赢下 +4.5秒黄金生路',
@@ -44,15 +44,31 @@ export const EP07_HUD_STRINGS = Object.freeze({
     profileTitle: '垂直烟层剖面 (0~2.30m)',
     lblStand: '1.55m 直立线',
     lblCrouch: '0.55m 贴地线',
-    lblSmokeTop: '上层毒烟',
+    lblSmokeTop: '上层均温',
+    lblPeakTag: '峰值451°C',
     lblCleanAir: '下层清气',
     lblGolden: '+4.5秒黄金呼吸差',
     lblFed: 'FED 致死剂量',
-    lblIncapTag: '热毒失能',
+    lblIncapTag: '射流核心直击',
+    lblToxicFedSub: '毒气累计',
     lblFloor: '当前楼层',
     lblDoorWait: '距开门',
     lblDoorOpen: '门已打开',
     lblDoorJam: '车体卡死门缝',
+    cStatTitle: 'C组 30场直立实测结局',
+    cStatBars: [
+      { lbl: '门前倒地失能', val: '22场 (73.3%)', pct: 73.3, col: '#FF3B5C' },
+      { lbl: '重伤踉跄爬出', val: '8场 (26.7%)', pct: 26.7, col: '#FB923C' },
+      { lbl: '毫发无伤脱险', val: '0场 (0.0%)', pct: 0.0, col: '#34D399' },
+    ],
+    summaryTitle: '120场 4组本能逃生率总榜',
+    summarySub: '同源30组随机种子 · 仅D组实现100%全员逃生',
+    summaryBars: [
+      { lbl: 'A组 · 缩角落干等', val: '0.0%', pct: 0.0, col: '#BE123C' },
+      { lbl: 'B组 · 上前推车卡门', val: '0.0%', pct: 0.0, col: '#F43F5E' },
+      { lbl: 'C组 · 拍2F键直立硬扛', val: '26.7%', pct: 26.7, col: '#FB923C' },
+      { lbl: 'D组 · 拍近层+背对贴地', val: '100%', pct: 100.0, col: '#34D399' },
+    ],
     cliffTitle: '90场「反应延迟断崖」物理实测',
     cliffSub: '同样执行D组最优动作 · 犹豫3秒电梯越站直冲4F，逃生率暴跌 93.3%',
     cliffBars: [
@@ -72,7 +88,7 @@ export const EP07_HUD_STRINGS = Object.freeze({
     modelRef: 'MODEL REF: FDNY / UL 2849 / ISO 13571 THERMAL-TOXIC SIM (5.5m3)',
     actS01Hook: '3 SECONDS TO SURVIVE >> 210 RUNS',
     actS01Vent: 'ELEVATOR E-BIKE BATTERY VENTING SMOKE',
-    actS01Ign: '3.14s THERMAL RUNAWAY >> OVER 450 C SMOKE',
+    actS01Ign: '3.14s THERMAL RUNAWAY >> PEAK 451 C SMOKE',
     grpA: 'GROUP A >> CORNER WAIT FOR FLOOR 8',
     grpAFail: 'INCAPACITATED AT 7.50s >> 8F OPENS 16.55s',
     grpAStat: '30 RUNS: 0% SURVIVED',
@@ -81,7 +97,7 @@ export const EP07_HUD_STRINGS = Object.freeze({
     grpBJam: 'SENSOR ALERT: BIKE JAMS DOOR! 22/30 JAMS',
     grpC: 'GROUP C >> MASH 2F BUT STAND AT 1.55m',
     grpCSmoke: '3.60s SUPERHEATED TOXIC SMOKE ENGULFS HEAD',
-    grpCFail: 'COLLAPSED AT 5.37s >> 2F OPENS AT 6.25s',
+    grpCFail: 'JET CORE HIT AT 5.37s >> 2F OPENS 6.25s',
     grpCMiss: 'MISSED BY 0.88s >> 73.3% COLLAPSED / 0% CLEAN',
     grpD: 'GROUP D >> MASH NEAR FLOORS + DROP TO 0.55m',
     grpDCrouch: '0.55m CLEAN AIR >> +4.5s GOLDEN WINDOW',
@@ -89,15 +105,31 @@ export const EP07_HUD_STRINGS = Object.freeze({
     profileTitle: 'VERTICAL SMOKE PROFILE',
     lblStand: '1.55m STAND',
     lblCrouch: '0.55m CROUCH',
-    lblSmokeTop: 'TOXIC LAYER',
+    lblSmokeTop: 'UPPER AVG',
+    lblPeakTag: 'PEAK 451 C',
     lblCleanAir: 'CLEAN AIR',
     lblGolden: '+4.5s GOLDEN WINDOW',
     lblFed: 'FED LETHAL DOSE',
-    lblIncapTag: 'INCAPACITATED',
+    lblIncapTag: 'JET CORE HIT',
+    lblToxicFedSub: 'TOXIC',
     lblFloor: 'FLOOR',
     lblDoorWait: 'DOOR IN',
     lblDoorOpen: 'DOOR OPEN',
     lblDoorJam: 'DOOR JAMMED',
+    cStatTitle: 'GROUP C: 30 UPRIGHT RUNS',
+    cStatBars: [
+      { lbl: 'COLLAPSED AT DOOR', val: '22 (73.3%)', pct: 73.3, col: '#FF3B5C' },
+      { lbl: 'INJURED ESCAPE', val: '8 (26.7%)', pct: 26.7, col: '#FB923C' },
+      { lbl: 'CLEAN ESCAPE', val: '0 (0.0%)', pct: 0.0, col: '#34D399' },
+    ],
+    summaryTitle: '120-RUN 4-STRATEGY SURVIVAL BOARD',
+    summarySub: '30 MATCHED SEEDS EACH >> ONLY GROUP D HITS 100% ESCAPE',
+    summaryBars: [
+      { lbl: 'GROUP A >> CORNER WAIT', val: '0.0%', pct: 0.0, col: '#BE123C' },
+      { lbl: 'GROUP B >> PUSH E-BIKE', val: '0.0%', pct: 0.0, col: '#F43F5E' },
+      { lbl: 'GROUP C >> STAND AT 1.55m', val: '26.7%', pct: 26.7, col: '#FB923C' },
+      { lbl: 'GROUP D >> DROP TO 0.55m', val: '100%', pct: 100.0, col: '#34D399' },
+    ],
     cliffTitle: '90-RUN REACTION DELAY CLIFF',
     cliffSub: 'SAME OPTIMAL GROUP D ACTIONS >> 3s HESITATION OVERSHOOTS TO 4F (-93.3%)',
     cliffBars: [
@@ -303,12 +335,17 @@ export class Ep07HudOverlay2D {
     }
     ctx.restore();
 
-    // 4) 右侧紧凑透明战术面板（y = 22*sc .. 790*sc，总高 768*sc ≈ 71.1% 高度，严守 y <= 76%！）
-    if (!ctxState.cliffMode) {
-      this._drawRightTacticalPanel(ctx, cw, ch, sc, isEn, S, fontText, fontNum, ctxState);
-    } else {
-      // S04 后半段：前景半透明 90 场延迟断崖阶梯对比榜（背景 3D 透明轿厢持续缓慢环绕，0 静态死帧！）
+    // 4) 右侧紧凑透明战术面板 / 阶段数据卡（严守 y <= 84% 绝不入侵底部隔离带！）
+    if (ctxState.groupSummaryMode) {
+      this._drawGroupSummaryOverlay(ctx, cw, ch, sc, isEn, S, fontText, fontNum, ctxState);
+    } else if (ctxState.cliffMode) {
+      // S04 后半段：前景通透 90 场延迟断崖阶梯对比榜（背景 3D 透明轿厢清晰可见，0 静态死帧！）
       this._drawDelayCliffOverlay(ctx, cw, ch, sc, isEn, S, fontText, fontNum, ctxState);
+    } else {
+      this._drawRightTacticalPanel(ctx, cw, ch, sc, isEn, S, fontText, fontNum, ctxState);
+      if (ctxState.cStatProg > 0.01) {
+        this._drawCGroupStatCard(ctx, cw, ch, sc, isEn, S, fontText, fontNum, ctxState.cStatProg);
+      }
     }
 
     // 5) 底部隔离带与中文硬字幕
@@ -442,16 +479,18 @@ export class Ep07HudOverlay2D {
       ctx.stroke();
     }
 
-    // 顶部毒烟实时温度醒目标签
-    const tLabel = `${S.lblSmokeTop} ${Math.round(sim.tu)}°C`;
-    ctx.font = `700 ${Math.round((isEn ? 20 : 22) * sc)}px ${fontText}`;
-    roundRectPath(ctx, bx0 + 10 * sc, by0 + 10 * sc, bw - 20 * sc, 36 * sc, 7 * sc);
-    ctx.fillStyle = 'rgba(28, 10, 18, 0.84)';
+    // 顶部毒烟实时均温 + 热失控峰值双标（消除口播 450°C 与实时均温打架！）
+    const tLabel = sim.t_sim >= 3.14
+      ? `${S.lblSmokeTop} ${Math.round(sim.tu)}${isEn ? ' C' : '°C'} · ${S.lblPeakTag}`
+      : `${S.lblSmokeTop} ${Math.round(sim.tu)}${isEn ? ' C' : '°C'}`;
+    ctx.font = `700 ${Math.round((isEn ? 17 : 19) * sc)}px ${fontText}`;
+    roundRectPath(ctx, bx0 + 8 * sc, by0 + 10 * sc, bw - 16 * sc, 36 * sc, 7 * sc);
+    ctx.fillStyle = 'rgba(28, 10, 18, 0.86)';
     ctx.fill();
-    ctx.fillStyle = sim.tu >= 200 ? '#FACC15' : '#FCA5A5';
+    ctx.fillStyle = sim.tu >= 150 || sim.t_sim >= 3.14 ? '#FACC15' : '#FCA5A5';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(tLabel, bx0 + bw * 0.5, by0 + 28 * sc);
+    ctx.fillText(tLabel, bx0 + bw * 0.5, by0 + 28 * sc, bw - 26 * sc);
 
     // 1.55m 直立线 & 0.55m 低姿贴地线（虚线）
     const y155 = zToY(1.55);
@@ -542,16 +581,16 @@ export class Ep07HudOverlay2D {
     ctx.fillText(S.lblFed, px + 30 * sc, fedY + 12 * sc);
 
     if (isIncap && fedPct < 99.0) {
-      ctx.font = `700 ${Math.round((isEn ? 24 : 30) * sc)}px ${fontText}`;
+      ctx.font = `700 ${Math.round((isEn ? 23 : 27) * sc)}px ${fontText}`;
       ctx.fillStyle = '#FF4D6D';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'alphabetic';
-      ctx.fillText(S.lblIncapTag, px + pw - 30 * sc, fedY + 86 * sc);
+      ctx.fillText(S.lblIncapTag, px + pw - 28 * sc, fedY + 86 * sc);
 
-      ctx.font = `700 ${Math.round(20 * sc)}px ${fontNum}`;
+      ctx.font = `700 ${Math.round((isEn ? 18 : 19) * sc)}px ${fontText}`;
       ctx.fillStyle = '#FCA5A5';
       ctx.textAlign = 'left';
-      ctx.fillText(`FED ${fedPct.toFixed(0)}%`, px + 30 * sc, fedY + 86 * sc);
+      ctx.fillText(`${S.lblToxicFedSub} ${fedPct.toFixed(0)}%`, px + 30 * sc, fedY + 86 * sc);
     } else {
       ctx.font = `700 ${Math.round(50 * sc)}px ${fontNum}`;
       ctx.fillStyle = fedCol;
@@ -614,8 +653,127 @@ export class Ep07HudOverlay2D {
     ctx.restore();
   }
 
+  _drawCGroupStatCard(ctx, cw, ch, sc, isEn, S, fontText, fontNum, prog) {
+    // S03 倒地后门开段左下角紧凑 30 场实测分布卡（严格压在 y <= 82% 安全区内，彻底消除 17s 视觉空转！）
+    const p = clamp(prog, 0, 1);
+    const cardW = 480 * sc;
+    const cardH = 216 * sc;
+    const cx0 = 28 * sc;
+    const cy0 = ch * 0.825 - cardH;
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, p * 2.2);
+    roundRectPath(ctx, cx0, cy0, cardW, cardH, 14 * sc);
+    ctx.fillStyle = 'rgba(8, 15, 28, 0.88)';
+    ctx.fill();
+    ctx.lineWidth = 2.0 * sc;
+    ctx.strokeStyle = 'rgba(244, 63, 94, 0.82)';
+    ctx.stroke();
+
+    ctx.font = `700 ${Math.round((isEn ? 22 : 24) * sc)}px ${fontText}`;
+    ctx.fillStyle = '#FCA5A5';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(S.cStatTitle, cx0 + 20 * sc, cy0 + 14 * sc);
+
+    const bars = S.cStatBars || [];
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      const ry = cy0 + 56 * sc + i * 50 * sc;
+      const bwMax = cardW - 40 * sc;
+      const anim = clamp((p - i * 0.14) / 0.35, 0, 1);
+      ctx.font = `700 ${Math.round((isEn ? 18 : 20) * sc)}px ${fontText}`;
+      ctx.fillStyle = '#F8FAFC';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(b.lbl, cx0 + 20 * sc, ry);
+
+      ctx.font = `700 ${Math.round((isEn ? 18 : 20) * sc)}px ${fontNum}`;
+      ctx.fillStyle = b.col;
+      ctx.textAlign = 'right';
+      ctx.fillText(b.val, cx0 + cardW - 20 * sc, ry);
+
+      const byBar = ry + 26 * sc;
+      roundRectPath(ctx, cx0 + 20 * sc, byBar, bwMax, 11 * sc, 5 * sc);
+      ctx.fillStyle = 'rgba(15, 28, 46, 0.95)';
+      ctx.fill();
+      if (b.pct > 0 && anim > 0.01) {
+        roundRectPath(ctx, cx0 + 20 * sc, byBar, Math.max(10 * sc, bwMax * (b.pct / 100.0) * anim), 11 * sc, 5 * sc);
+        ctx.fillStyle = b.col;
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawGroupSummaryOverlay(ctx, cw, ch, sc, isEn, S, fontText, fontNum, ctxState) {
+    // S04 120 场 4 组本能逃生率总榜（高通透玻璃卡，背景 3D 透明火海清晰可见！）
+    const mx = 140 * sc;
+    const my = 166 * sc;
+    const mw = cw - 280 * sc;
+    const mh = ch * 0.83 - my;
+    const prog = clamp(ctxState.summaryProg || 0, 0, 1);
+
+    ctx.save();
+    roundRectPath(ctx, mx, my, mw, mh, 20 * sc);
+    ctx.fillStyle = 'rgba(7, 13, 24, 0.68)';
+    ctx.fill();
+    ctx.lineWidth = 2.4 * sc;
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.78)';
+    ctx.stroke();
+
+    ctx.font = `700 ${Math.round((isEn ? 38 : 42) * sc)}px ${fontText}`;
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(S.summaryTitle, cw * 0.5, my + 26 * sc);
+
+    ctx.font = `700 ${Math.round((isEn ? 22 : 24) * sc)}px ${fontText}`;
+    ctx.fillStyle = '#6EE7B7';
+    ctx.fillText(S.summarySub, cw * 0.5, my + 80 * sc);
+
+    const bars = S.summaryBars || [];
+    const rowH = (mh - 150 * sc) / Math.max(1, bars.length);
+    const barX = mx + (isEn ? 410 : 370) * sc;
+    const barMaxW = mw - (isEn ? 580 : 540) * sc;
+
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      const ry = my + 132 * sc + i * rowH;
+      const anim = clamp((prog - i * 0.12) / 0.35, 0, 1);
+
+      ctx.font = `700 ${Math.round((isEn ? 25 : 28) * sc)}px ${fontText}`;
+      ctx.fillStyle = i === 3 ? '#34D399' : '#E2E8F0';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.lbl, barX - 24 * sc, ry + rowH * 0.42);
+
+      const bh = 38 * sc;
+      const by0 = ry + rowH * 0.42 - bh * 0.5;
+      roundRectPath(ctx, barX, by0, barMaxW, bh, 9 * sc);
+      ctx.fillStyle = 'rgba(13, 24, 42, 0.88)';
+      ctx.fill();
+      ctx.lineWidth = 1.6 * sc;
+      ctx.strokeStyle = 'rgba(56, 118, 165, 0.55)';
+      ctx.stroke();
+
+      const fillW = b.pct > 0 ? Math.max(14 * sc, barMaxW * (b.pct / 100.0) * anim) : (10 * sc * anim);
+      if (fillW > 1) {
+        roundRectPath(ctx, barX, by0, fillW, bh, 9 * sc);
+        ctx.fillStyle = b.col;
+        ctx.fill();
+      }
+
+      ctx.font = `700 ${Math.round(36 * sc)}px ${fontNum}`;
+      ctx.fillStyle = b.pct >= 90 ? '#34D399' : (b.pct > 0 ? '#FB923C' : '#FCA5A5');
+      ctx.textAlign = 'left';
+      ctx.fillText(b.val, barX + barMaxW + 22 * sc, ry + rowH * 0.42);
+    }
+    ctx.restore();
+  }
+
   _drawDelayCliffOverlay(ctx, cw, ch, sc, isEn, S, fontText, fontNum, ctxState) {
-    // 半透明战情室玻璃面板，透出背后缓慢 360° 环绕的 3D 透明电梯轿厢（0 静态死帧！）
+    // 高通透战情室玻璃面板（背景 3D 透明电梯火海清晰可见，0 死板黑幕感！）
     const mx = 110 * sc;
     const my = 158 * sc;
     const mw = cw - 220 * sc;
@@ -623,10 +781,10 @@ export class Ep07HudOverlay2D {
 
     ctx.save();
     roundRectPath(ctx, mx, my, mw, mh, 20 * sc);
-    ctx.fillStyle = 'rgba(7, 13, 24, 0.78)';
+    ctx.fillStyle = 'rgba(7, 13, 24, 0.66)';
     ctx.fill();
     ctx.lineWidth = 2.4 * sc;
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
     ctx.stroke();
 
     // 标题与副标
@@ -681,14 +839,14 @@ export class Ep07HudOverlay2D {
       ctx.textBaseline = 'bottom';
       ctx.fillText(b.val, colXs[i] + (i === 1 ? 26 * sc : 0), by0 - 8 * sc);
 
-      ctx.font = `700 ${Math.round((isEn ? 24 : 27) * sc)}px ${fontText}`;
+      ctx.font = `700 ${Math.round((isEn ? 26 : 29) * sc)}px ${fontText}`;
       ctx.fillStyle = '#F8FAFC';
       ctx.textBaseline = 'top';
       ctx.fillText(b.lbl, colXs[i], baseY + 12 * sc);
 
-      ctx.font = `700 ${Math.round((isEn ? 18 : 20) * sc)}px ${fontText}`;
+      ctx.font = `700 ${Math.round((isEn ? 21 : 23) * sc)}px ${fontText}`;
       ctx.fillStyle = '#CBD5E1';
-      ctx.fillText(b.sub, colXs[i], baseY + 46 * sc);
+      ctx.fillText(b.sub, colXs[i], baseY + 48 * sc);
       tops.push({ x: colXs[i], y: by0 });
     }
 

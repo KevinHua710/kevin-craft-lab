@@ -865,11 +865,19 @@
     }
 
     function applyCabinAndActors(sim, tAnim) {
-      // 1) 中分电梯门开合
-      const halfGap = clamp(sim.dg, 0, DOOR_W) * 0.5;
+      // 1) 中分电梯门开合（B 组卡门时呈现真实门叶撞击车把弹回抖动卡死动画！）
+      const isBJam = Boolean(sim.doorJammed && sim.t_sim >= 2.8);
+      let halfGap = clamp(sim.dg, 0, DOOR_W) * 0.5;
+      if (isBJam) {
+        // 门叶反复尝试滑开 26cm -> 撞击横倒电瓶车把弹回抖动，直观呈现“卡死门缝”！
+        const jamOsc = 0.14 + 0.06 * Math.abs(Math.sin((tAnim - 2.8) * 7.5));
+        halfGap = Math.max(halfGap, jamOsc);
+        doorEdgeMat.color.setHex(0xFF3B5C);
+      } else {
+        doorEdgeMat.color.setHex(sim.dg >= 0.45 ? 0x34D399 : 0x38BDF8);
+      }
       doorLeft.position.x = -(doorLeafW * 0.5 + halfGap);
       doorRight.position.x = +(doorLeafW * 0.5 + halfGap);
-      doorEdgeMat.color.setHex(sim.dg >= 0.45 ? 0x34D399 : 0x38BDF8);
 
       // 2) COP 按钮点亮状态
       const copLit = sim.stopFloor < SIM_DATA.meta.hero_target_floor;
@@ -883,25 +891,26 @@
         }
       }
 
-      // 3) E-Bike 位置（B 组拖拽推车卡门动画 + 猩红告警框）
+      // 3) E-Bike 位置（B 组拖拽推车真正横斜卡入前门中央门轨 + 猩红告警框）
       let bikeShift = 0.0;
       if (sim.group === 'B' && sim.t_sim >= 1.4) {
-        bikeShift = clamp((sim.t_sim - 1.4) / 2.0, 0, 1);
+        bikeShift = clamp((sim.t_sim - 1.4) / 1.8, 0, 1);
       }
-      const bikeX = lerp(ebBaseX, 0.16, bikeShift);
-      const bikeZ = lerp(ebBaseZ, -CAR_D * 0.5 + 0.06, bikeShift);
+      const bikeX = lerp(ebBaseX, 0.04, bikeShift);
+      const bikeZ = lerp(ebBaseZ, -CAR_D * 0.5 + 0.01, bikeShift);
       ebikeAsset.root.position.set(bikeX, 0, bikeZ);
-      ebikeAsset.root.rotation.y = Math.PI * 0.62 + bikeShift * 0.55;
-      ebikeAsset.root.rotation.z = bikeShift * 0.42; // 车把倾倒卡入电梯门缝轨道！
+      ebikeAsset.root.rotation.y = Math.PI * 0.62 + bikeShift * 0.78;
+      ebikeAsset.root.rotation.z = bikeShift * 0.46; // 车把/前轮横倒卡死前门中央轨道！
       if (ebikeAsset.battMat) {
         ebikeAsset.battMat.emissiveIntensity = sim.t_sim >= T_IGN ? (2.2 + 0.7 * Math.sin(tAnim * 28.0)) : 0.85;
       }
-      jamAlertBox.visible = Boolean(sim.doorJammed && sim.t_sim >= 2.8);
+      jamAlertBox.position.set(0.02, 0.60, -CAR_D * 0.5);
+      jamAlertBox.visible = isBJam;
       if (jamAlertBox.visible) {
         jamAlertBox.material.opacity = 0.45 + 0.55 * Math.abs(Math.sin(tAnim * 12.0));
       }
 
-      // 4) 3 名工业全息假人更新（含 2-Bone 解析 IK 精准拍 2F 键 + 冷青触键涟漪 + 口鼻预警环）
+      // 4) 3 名工业全息假人更新（含 2-Bone 解析 IK 精准拍 2F 键 + D 组丝滑低姿冲出走廊 + 真实配角火场反应）
       let heroPose = 'stand';
       if (sim.st === 2) heroPose = 'collapsed';
       else if (sim.zh <= 0.82 || sim.pos === 3) heroPose = 'crouch_shield';
@@ -913,16 +922,28 @@
       let hx = simToWorldX(sim.px);
       let hz = simToWorldZ(sim.py);
       let hRotY = Math.atan2(Math.cos(sim.fac), Math.sin(sim.fac));
+      let hZHead = sim.zh;
+
+      // D 组门开冲出：不再门外定格 6 秒，平滑低姿冲入清凉安全走廊深处！
+      if (sim.group === 'D' && sim.t_sim >= 6.25 && !COVER_STILL_MODE) {
+        const uEsc = clamp((sim.t_sim - 6.25) / 1.85, 0, 1);
+        hx = lerp(hx, -0.06, smoothstep(clamp(uEsc * 1.4, 0, 1)));
+        hz = lerp(hz, -CAR_D * 0.5 - 1.55, smoothstep(uEsc));
+        hRotY = Math.PI; // 面向走廊深处 (-Z) 疾步撤离
+        if (uEsc >= 0.32) {
+          heroPose = 'walk';
+          hZHead = lerp(0.65, 1.38, smoothstep((uEsc - 0.32) / 0.68));
+        }
+      }
 
       // 拍键动作时平滑贴近至 COP 面板黄金臂长区内，面向按钮，令 2-Bone 解析 IK 自然屈肘精准触键！
       if (heroPose === 'press_button') {
-        // 位于 COP 右后方舒适臂长位置，右肩距 2F 按钮 ~0.44m，侧面机位清晰露出整个屈肘 IK 触键动作！
         hx = btn2FW.x + 0.24;
         hz = btn2FW.z + 0.45;
         hRotY = Math.atan2(btn2FW.x - hx, btn2FW.z - hz);
       }
 
-      const smokeEngulfed = sim.zi <= sim.zh + 0.02;
+      const smokeEngulfed = sim.zi <= hZHead + 0.02;
       const dangerMix = sim.st === 2
         ? 1.0
         : clamp(Math.max((sim.ft - 0.18) / 0.65, smokeEngulfed ? 0.72 : 0.0), 0, 1);
@@ -932,7 +953,7 @@
         z: hz,
         rotY: hRotY,
         pose: heroPose,
-        zHead: sim.zh,
+        zHead: hZHead,
         smokeInterfaceY: sim.zi,
         dangerMix,
         tAnim,
@@ -951,25 +972,64 @@
         copRippleRing.visible = false;
       }
 
-      // 压暗背景配角剪影（自然直立，绝不与主角抢戏）
+      // 背景配角：退居后侧两角绝不遮挡 1 号主角，且具备真实热烟反应（不再充当火场不死木桩！）
+      let p2x = Math.max(0.95, sim.p2x + 0.45);
+      let p2y = Math.max(1.14, sim.p2y + 0.35);
+      let p3x = clamp(sim.p3x + 0.22, 0.72, 1.32);
+      let p3y = Math.max(1.20, sim.p3y + 0.20);
+      let p2Pose = 'stand', p3Pose = 'stand';
+      let p2Z = 1.55, p3Z = 1.55;
+      let p2Danger = 0.0, p3Danger = 0.0;
+
+      if (sim.group === 'D') {
+        if (sim.t_sim >= 2.1) {
+          p2Pose = 'crouch_shield'; p2Z = 0.62;
+          p3Pose = 'crouch_shield'; p3Z = 0.66;
+        }
+        if (sim.t_sim >= 6.45 && !COVER_STILL_MODE) {
+          const uP = clamp((sim.t_sim - 6.45) / 1.75, 0, 1);
+          p2x = lerp(p2x, 0.68, smoothstep(uP));
+          p2y = lerp(p2y, -0.35, smoothstep(uP));
+          p2Pose = 'walk'; p2Z = 1.12;
+        }
+      } else {
+        // A/B/C 组：毒烟压过 1.55m 后配角捂嘴弯腰并随热毒失能倒地，彻底消除“火场不死木桩”穿帮！
+        const pSmoke = sim.zi <= 1.52;
+        if (pSmoke) { p2Danger = 0.55; p3Danger = 0.50; }
+        if (sim.t_sim >= 5.25 || sim.st === 2) {
+          p2Pose = 'collapsed'; p2Z = 0.28; p2Danger = 0.92;
+        } else if (sim.t_sim >= 3.85) {
+          p2Pose = 'crouch_shield'; p2Z = 0.88;
+        }
+        if (sim.t_sim >= 6.05 || (sim.st === 2 && sim.t_sim >= 5.35)) {
+          p3Pose = 'collapsed'; p3Z = 0.28; p3Danger = 0.92;
+        } else if (sim.t_sim >= 4.15) {
+          p3Pose = 'crouch_shield'; p3Z = 0.92;
+        }
+      }
+
       peer2Human.setPose({
-        x: simToWorldX(sim.p2x),
-        z: simToWorldZ(sim.p2y),
-        rotY: Math.PI,
-        pose: 'stand',
-        zHead: 1.55,
+        x: simToWorldX(clamp(p2x, 0.18, 1.38)),
+        z: simToWorldZ(clamp(p2y, -0.45, 1.34)),
+        rotY: Math.PI * 0.88,
+        pose: p2Pose,
+        zHead: p2Z,
+        smokeInterfaceY: sim.zi,
+        dangerMix: p2Danger,
         tAnim: tAnim + 0.7,
-        coverMouth: sim.t_sim >= 1.8,
+        coverMouth: p2Pose === 'stand' && sim.t_sim >= 1.5,
         showBreathRing: false,
       });
       peer3Human.setPose({
-        x: simToWorldX(sim.p3x),
-        z: simToWorldZ(sim.p3y),
-        rotY: Math.PI,
-        pose: 'stand',
-        zHead: 1.55,
+        x: simToWorldX(clamp(p3x, 0.18, 1.36)),
+        z: simToWorldZ(clamp(p3y, 0.22, 1.34)),
+        rotY: -Math.PI * 0.85,
+        pose: p3Pose,
+        zHead: p3Z,
+        smokeInterfaceY: sim.zi,
+        dangerMix: p3Danger,
         tAnim: tAnim + 1.5,
-        coverMouth: sim.t_sim >= 2.2,
+        coverMouth: p3Pose === 'stand' && sim.t_sim >= 1.8,
         showBreathRing: false,
       });
 
@@ -1016,23 +1076,55 @@
       let showModelRef = false;
       let highlightProfile = false;
       let highlightGolden = false;
+      let cStatProg = 0.0;
+      let groupSummaryMode = false;
+      let summaryProg = 0.0;
       let cliffMode = false;
       let cliffProg = 0, show3s = false, show5s = false, showMantra = false;
 
       if (tg < s01.end_s) {
-        // ===== S01 (0:00 ~ 11.12s ZH / 11.60s EN): 35° 斜俯视密闭窒息钩子 =====
+        // ===== S01 (0:00 ~ 11.1s): 高冲击 3D 蒙太奇闪回钩子（消除 00:11 倒带重演拖沓感！） =====
         const tl = tg - s01.start_s;
-        group = 'A';
-        simT = tl < 2.2 ? lerp(0.0, 3.35, tl / 2.2) : lerp(3.35, 6.2, (tl - 2.2) / Math.max(0.5, s01.dur_s - 2.2));
-        const u = clamp(tl / s01.dur_s, 0, 1);
-        const ang = lerp(-2.32, -1.78, smoothstep(u));
-        const rad = lerp(3.15, 3.65, smoothstep(u));
-        camPos.set(Math.cos(ang) * rad, lerp(2.65, 2.95, u), Math.sin(ang) * rad);
-        camLook.set(0.12, 0.92, -0.05);
-        if (tl > 1.8 && tl < 2.6) shake = 0.045 * (1.0 - Math.abs(tl - 2.15) / 0.45);
-        bannerText = tl < 2.2 ? S.actS01Vent : S.actS01Ign;
-        bannerColor = tl < 2.2 ? '#FACC15' : '#FF4D6D';
-        if (tl >= 6.0) { calloutText = S.actS01Hook; calloutColor = '#FACC15'; }
+        if (tl < 2.6) {
+          // 镜头 1：电池冒烟直冲爆燃闪回，第 1 秒即给强视觉冲击
+          const u = tl / 2.6;
+          group = 'A';
+          simT = lerp(1.6, 3.85, u);
+          camPos.set(lerp(-2.25, -1.85, smoothstep(u)), lerp(2.10, 1.58, smoothstep(u)), lerp(-2.25, -1.95, smoothstep(u)));
+          camLook.set(0.18, 0.78, -0.05);
+          if (tl > 1.2 && tl < 2.0) shake = 0.048 * (1.0 - Math.abs(tl - 1.6) / 0.4);
+          bannerText = tl < 1.3 ? S.actS01Vent : S.actS01Ign;
+          bannerColor = tl < 1.3 ? '#FACC15' : '#FF4D6D';
+        } else if (tl < 6.2) {
+          // 镜头 2：快切 B 组射流正面击倒 + C 组 1.55m 毒烟压顶高潮闪回
+          const u = (tl - 2.6) / 3.6;
+          if (u < 0.5) {
+            const u1 = u / 0.5;
+            group = 'B';
+            simT = lerp(3.4, 4.7, u1);
+            camPos.set(lerp(-1.95, -1.52, u1), lerp(1.52, 1.32, u1), lerp(-2.10, -2.30, u1));
+            camLook.set(0.12, 0.74, -0.30);
+          } else {
+            const u2 = (u - 0.5) / 0.5;
+            group = 'C';
+            simT = lerp(3.6, 5.4, u2);
+            camPos.set(lerp(-2.35, -2.05, u2), 1.52, lerp(-1.10, -1.55, u2));
+            camLook.set(-0.22, 1.32, 0.08);
+          }
+          bannerText = S.actS01Ign;
+          bannerColor = '#FF4D6D';
+        } else {
+          // 镜头 3：悬念闪切 0.55m 贴地仰拍清气生路，引出 S02 正式从 0 秒开测！
+          const u = clamp((tl - 6.2) / Math.max(0.5, s01.dur_s - 6.2), 0, 1);
+          group = 'D';
+          simT = lerp(4.0, 6.65, u);
+          camPos.set(lerp(-1.95, -1.65, smoothstep(u)), lerp(0.88, 0.58, smoothstep(u)), lerp(-1.85, -2.35, smoothstep(u)));
+          camLook.set(0.0, 0.92, 0.05);
+          bannerText = S.actS01Ign;
+          bannerColor = '#FF4D6D';
+          calloutText = S.actS01Hook;
+          calloutColor = '#FACC15';
+        }
       } else if (tg < s02.end_s) {
         // ===== S02: Group A 缩角干等 + Group B 22° 俯冲推车卡门 =====
         const tl = tg - s02.start_s;
@@ -1071,9 +1163,10 @@
             camPos.set(lerp(-2.25, -1.75, uB), lerp(1.62, 1.35, uB), lerp(-2.15, -2.05, uB));
             camLook.set(0.18, 0.82, -0.18);
           } else {
+            // B 组车体卡死电梯门低角门缝特写：正对前门门轨清晰展示电瓶车把卡死滑门 + 猩红传感器告警框！
             const uJ = clamp((tl - a2.b_jam) / Math.max(1.0, s02.dur_s - a2.b_jam), 0, 1);
-            camPos.set(lerp(-1.55, -0.95, uJ), lerp(1.42, 1.55, uJ), lerp(-2.45, -2.65, uJ));
-            camLook.set(0.12, 0.72, -0.68);
+            camPos.set(lerp(-1.28, -0.58, smoothstep(uJ)), lerp(1.18, 1.06, smoothstep(uJ)), lerp(-2.22, -2.42, smoothstep(uJ)));
+            camLook.set(0.04, 0.62, -0.68);
           }
           if (hitImp > 0.05) shake = 0.05 * hitImp;
 
@@ -1115,10 +1208,13 @@
           camLook.set(-0.35, 0.42, 0.05);
           if (hitImp > 0.05) shake = 0.055 * hitImp;
         } else {
-          // 2F 门滑开透进清冷青色走廊光，展示 0.88 秒惨案
+          // 2F 门滑开：切门外走廊低角反打视角（清冷走廊 -> 仅一步之遥的倒地主角）+ 左下角弹出 C 组 30 场实测分布卡！
           const u = clamp((tl - a3.c_door_open) / Math.max(1.0, s03.dur_s - a3.c_door_open), 0, 1);
-          camPos.set(lerp(-1.65, -1.25, smoothstep(u)), lerp(1.38, 1.88, smoothstep(u)), lerp(-2.35, -2.78, smoothstep(u)));
-          camLook.set(-0.18, 0.58, -0.25);
+          camPos.set(lerp(-0.95, -0.35, smoothstep(u)), lerp(1.15, 1.52, smoothstep(u)), lerp(-2.35, -2.85, smoothstep(u)));
+          camLook.set(-0.18, 0.56, -0.15);
+          if (u >= 0.22) {
+            cStatProg = clamp((u - 0.22) / 0.45, 0, 1);
+          }
         }
 
         bannerText = tl >= a3.c_smoke ? S.grpCSmoke : S.grpC;
@@ -1152,14 +1248,27 @@
             camPos.set(lerp(-2.15, -1.82, u), lerp(1.35, 0.62, smoothstep(u)), lerp(-1.95, -1.55, u));
             camLook.set(-0.22, lerp(0.95, 0.68, u), 0.12);
           } else {
-            // 门开冲出进入清凉走廊追焦
+            // 门开低姿疾步冲入清凉安全走廊深处，镜头从门口平推拉远俯瞰冷暖对比！
             const u = clamp((simT - 6.0) / 2.2, 0, 1);
-            camPos.set(lerp(-1.82, -1.35, u), lerp(0.72, 1.55, u), lerp(-1.65, -2.95, u));
-            camLook.set(-0.10, 0.68, lerp(-0.25, -0.95, u));
+            camPos.set(lerp(-1.78, -1.92, smoothstep(u)), lerp(0.75, 1.85, smoothstep(u)), lerp(-1.75, -3.55, smoothstep(u)));
+            camLook.set(-0.06, 0.68, lerp(-0.35, -1.45, smoothstep(u)));
           }
           bannerText = tl >= a4.d_crouch ? S.grpDCrouch : S.grpD;
           bannerColor = '#34D399';
           if (simT >= 7.05) { calloutText = S.grpDWin; calloutColor = '#34D399'; }
+
+          // 冲出走廊后、进入 90 场延迟断崖前 4.8 秒：亮出 120 场 4 组本能逃生率总榜收束全片四组实验！
+          const sumStart = Math.max(a4.d_door_open + 3.2, a4.cliff_start - 5.2);
+          if (tl >= sumStart) {
+            groupSummaryMode = true;
+            summaryProg = clamp((tl - sumStart) / Math.max(1.2, a4.cliff_start - sumStart), 0, 1);
+            const orbS = -1.95 + summaryProg * 0.55;
+            camPos.set(Math.cos(orbS) * 3.25, 1.95, Math.sin(orbS) * 3.25);
+            camLook.set(0, 0.90, 0);
+            bannerText = S.summaryTitle;
+            bannerColor = '#34D399';
+            calloutText = '';
+          }
         } else {
           // 90 场延迟断崖段：背景保持 3D 透明轿厢缓慢 360° 环绕运镜（绝对 0 静止死帧！）
           cliffMode = true;
@@ -1167,8 +1276,8 @@
           const span = Math.max(1.0, s04.dur_s - a4.cliff_start);
           cliffProg = clamp((tl - a4.cliff_start) / span, 0, 1);
           simT = 4.2 + cliffProg * 3.6;
-          const orbAng = -2.2 + cliffProg * 1.45;
-          camPos.set(Math.cos(orbAng) * 3.45, 2.05 + 0.25 * Math.sin(cliffProg * Math.PI), Math.sin(orbAng) * 3.45);
+          const orbAng = -1.40 + cliffProg * 1.45;
+          camPos.set(Math.cos(orbAng) * 3.25, 2.00 + 0.22 * Math.sin(cliffProg * Math.PI), Math.sin(orbAng) * 3.25);
           camLook.set(0, 0.95, 0);
           show3s = tl >= a4.cliff_3s - 0.15;
           show5s = tl >= a4.cliff_5s - 0.15;
@@ -1212,6 +1321,9 @@
         showModelRef,
         highlightProfile,
         highlightGolden,
+        cStatProg,
+        groupSummaryMode,
+        summaryProg,
         cliffMode,
         cliffProg,
         show3s,
@@ -1224,22 +1336,26 @@
     }
 
     // =========================================================================
-    // 8. 4K 纯净 3D 单主体剧照模式（使用新全息假人，0 HUD / 0 文字）
+    // 8. 4K 纯净 3D 单主体剧照模式（拉近 22% + 提亮电瓶车轮廓，260px 缩略图 0.5 秒一眼辨识！）
     // =========================================================================
     function renderCoverStill() {
       const simD = sampleSimGroup('D', 6.45);
-      simD.zi = 1.24;
+      simD.zi = 1.22;
       simD.tu = 451.1;
-      simD.rj = 1.15;
-      simD.dg = 0.68;
+      simD.rj = 1.22;
+      simD.dg = 0.72;
       simD.px = 0.72;
-      simD.py = 0.22;
+      simD.py = 0.18;
       simD.zh = 0.55;
       simD.fac = -Math.PI * 0.5;
       simD.pos = 3;
       simD.st = 0;
       simD.ft = 0.04;
       applyCabinAndActors(simD, 6.45);
+
+      // 封面特写专用：提亮电瓶车车身轮廓与橙黄电池包，杜绝 260px 下细线框隐身！
+      if (ebikeAsset.wireMat) ebikeAsset.wireMat.color.setRGB(0.45, 1.55, 1.95);
+      if (ebikeAsset.battMat) ebikeAsset.battMat.emissiveIntensity = 2.8;
 
       peer2Human.root.visible = false;
       peer3Human.root.visible = false;
@@ -1248,11 +1364,11 @@
       coverStandingVictim.root.visible = true;
       coverStandingVictim.setPose({
         x: simToWorldX(0.28),
-        z: simToWorldZ(1.22),
+        z: simToWorldZ(1.18),
         rotY: Math.atan2(Math.cos(-0.55), Math.sin(-0.55)),
         pose: 'stand',
         zHead: 1.55,
-        smokeInterfaceY: 1.24,
+        smokeInterfaceY: 1.22,
         dangerMix: 0.96,
         tAnim: 6.45,
         coverMouth: true,
@@ -1260,8 +1376,9 @@
       });
       coverEscapeArrow.visible = true;
 
-      const cp = new THREE.Vector3(-2.85, 2.72, -3.22);
-      const cl = new THREE.Vector3(0.02, 0.96, -0.14);
+      // 拉近相机 ~12% 并精准留白上下沿，确保透明电梯顶框、高亮电瓶车、火焰与青色逃生箭头 100% 完整无裁切！
+      const cp = new THREE.Vector3(-2.56, 2.48, -2.90);
+      const cl = new THREE.Vector3(0.04, 0.98, -0.14);
       core.camera.position.copy(cp);
       core.camera.lookAt(cl);
       core.camera.updateMatrixWorld();
